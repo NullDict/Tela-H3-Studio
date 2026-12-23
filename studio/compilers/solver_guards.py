@@ -771,6 +771,7 @@ _READINESS_CONFLICTS = {
     "text_w4a16_requires_0522", "text_int4_missing_prebuilt_0522",
     "attn_fp8_requires_ada",
     "spectral_requires_0523", "liteca_requires_0524", "taomate_requires_0524",
+    "reframe_lora_missing", "reframe_pika_lora_missing",
 }
 
 

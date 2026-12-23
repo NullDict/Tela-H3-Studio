@@ -458,26 +458,15 @@ export function renderModelManager() {
       sub: '15.8G · 自动 ConvRot INT8 / 可选 BF16',
       ids: ['seedvr2_7b_sharp_dit', 'seedvr2_ema_vae']
     },
-    {
-      id: 'latent_upscaler', title: 'H3 3D-Conv v1 潜空间二采',
-      sub: '0.6G · 原版 3D-Conv 潜空间二采 · 自然通用 (v0.5.20+)',
-      ids: ['latent_upscaler_3d_conv']
-    },
-    {
-      id: 'latent_upscaler_lms', title: 'H3 LMS v0.1 锐度潜空间二采',
-      sub: '0.6G · 社区 LMS 锐度微调版 · 边缘更清晰 (v0.5.20+)',
-      ids: ['latent_upscaler_lms_v01']
-    },
-    {
-      id: 'controlnet_v2', title: 'Fun ControlNet-Union v2',
-      sub: '4.2G · 骨骼 / 深度 / Canny 结构控制 (INT8 · v0.5.20+)',
-      ids: ['controlnet_union_v2_int8']
-    }
+    { id: 'latent_upscaler', title: 'H3 3D-Conv v1 潜空间二采', sub: '0.6G · 原版 3D-Conv 潜空间二采 · 自然通用 (v0.5.20+)', ids: ['latent_upscaler_3d_conv'] },
+    { id: 'latent_upscaler_lms', title: 'H3 LMS v0.1 锐度潜空间二采', sub: '0.6G · 社区 LMS 锐度微调版 · 边缘更清晰 (v0.5.20+)', ids: ['latent_upscaler_lms_v01'] },
+    { id: 'controlnet_v2', title: 'Fun ControlNet-Union v2', sub: '4.2G · 骨骼 / 深度 / Canny 结构控制 (INT8 · v0.5.20+)', ids: ['controlnet_union_v2_int8'] },
+    { id: 'reframe', title: 'ReFrame 视频扩画幅/救片', sub: '0.56G · 扩画幅(16:9⇄9:16)与涂抹去杂物专用 LoRA（写实稳机位最佳）', ids: ['lora_reframe_h3_v1', 'lora_pika_ref2va_6step'] }
   ];
 
   document.getElementById('mgrPkgGrid').innerHTML = pkgDefs.map(p => {
     const on = store.mgrPkgs.has(p.id);
-    const isAddonPkg = p.id.startsWith('upscale_') || p.id.startsWith('latent_upscaler') || p.id === 'controlnet_v2';
+    const isAddonPkg = p.id.startsWith('upscale_') || p.id.startsWith('latent_upscaler') || p.id === 'controlnet_v2' || p.id === 'reframe';
     const pkgIds = isAddonPkg ? p.ids : [...coreIds, ...p.ids];
     const allInst = pkgIds.every(id => catById[id]?.installed);
     const missGb = pkgIds.reduce((a, id) => a + (catById[id]?.installed ? 0 : (catById[id]?.size_gb || 0)), 0);

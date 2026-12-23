@@ -22,6 +22,11 @@ from studio.schemas import (
     PolishPromptReq,
     QueuePauseReq,
     QueueReorderReq,
+    ReframeAnalyzeReq,
+    ReframeFirstFrameReq,
+    ReframeFrame0Req,
+    ReframePolishReq,
+    ReframePrepareReq,
     StoryboardConcatReq,
     SwapGenReq,
     SwapWatchReq,
@@ -48,6 +53,15 @@ from studio.services.generation_runner import (
     rerun_history_task,
 )
 from studio.services.media_gallery import concat_storyboard_service, extract_last_frame_service
+from studio.services.reframe_ai import (
+    run_reframe_ai_analyze,
+    run_reframe_ai_polish,
+)
+from studio.services.reframe_service import (
+    run_reframe_first_frame_service,
+    run_reframe_frame0_service,
+    run_reframe_prepare_service,
+)
 
 router = APIRouter()
 
@@ -94,6 +108,32 @@ def api_extract_last_frame(req: ExtractLastFrameReq) -> dict[str, Any]:
 def api_storyboard_concat(req: StoryboardConcatReq) -> dict[str, Any]:
     app_attr("enforce_task_integrity_or_raise", enforce_task_integrity_or_raise)("task")
     return concat_storyboard_service(req)
+
+
+@router.post("/api/reframe/frame0")
+def api_reframe_frame0(req: ReframeFrame0Req) -> dict[str, Any]:
+    return run_reframe_frame0_service(req)
+
+
+@router.post("/api/reframe/prepare")
+def api_reframe_prepare(req: ReframePrepareReq) -> dict[str, Any]:
+    return run_reframe_prepare_service(req)
+
+
+@router.post("/api/reframe/first-frame")
+def api_reframe_first_frame(req: ReframeFirstFrameReq) -> dict[str, Any]:
+    app_attr("enforce_task_integrity_or_raise", enforce_task_integrity_or_raise)("task")
+    return run_reframe_first_frame_service(req)
+
+
+@router.post("/api/reframe/ai-analyze")
+def api_reframe_ai_analyze(req: ReframeAnalyzeReq) -> dict[str, Any]:
+    return run_reframe_ai_analyze(req)
+
+
+@router.post("/api/reframe/ai-polish")
+def api_reframe_ai_polish(req: ReframePolishReq) -> dict[str, Any]:
+    return run_reframe_ai_polish(req)
 
 
 @router.get("/api/queue")
@@ -312,6 +352,9 @@ __all__ = [
     "api_queue_pause",
     "api_queue_remove",
     "api_queue_reorder",
+    "api_reframe_first_frame",
+    "api_reframe_frame0",
+    "api_reframe_prepare",
     "api_set_auto_shutdown",
     "api_storyboard_concat",
     "api_swap_watch_prompt",

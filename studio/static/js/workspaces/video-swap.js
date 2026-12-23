@@ -521,7 +521,7 @@ export function setVidSubmode(sub) {
     standard: '适用：纯文生视频，或单张参考图延展生成（I2VA）。',
     multiref: '适用：同一角色/场景做连续长片，支持 9 图 + 16 视 + 16 音配合 || 分段一次成片。',
     fl2va: '适用：已有起始首帧图或结束尾帧图，精准控制起止画面过渡（I2VA / FL2VA / L2VA）。',
-    inpaint: '适用：基于原视频底板（--canvas）与遮罩做局部替换或面部精修（保留原音轨）。',
+    inpaint: '适用：经典遮罩局部重绘 / FaceFix、ReFrame AI 扩画幅（16:9⇄9:16）及涂抹去杂物救片（保留原音轨）。',
     shots: '适用：按镜头卡片拆分脚本；支持逐镜单独抽卡（单抽本镜）、接上镜尾帧或整条自动拆镜导出。',
     extend: '适用：上传前续视频片段无缝续写（--extend）；支持锚定尾帧数、接缝位置或开启 :soft 软引导。',
     dub: '适用：上传已有视频进行无损画质 AI 配音（--dub，直通 -c:v copy 仅合成 32kHz 同步立体声）。',
@@ -530,6 +530,7 @@ export function setVidSubmode(sub) {
   const map = { std: 'standard', multi: 'multiref', fl: 'fl2va', inp: 'inpaint', shots: 'shots', ext: 'extend', dub: 'dub' };
   Object.keys(map).forEach(k => _vsToggleIds(['bv-' + k + '-box', 'pv-' + k + '-box'], map[k] !== sub));
   _vsToggleIds(['bVidPromptCard', 'pVidPromptWrap'], sub === 'shots');
+  invokeAction('renderReframePanel');
   updateVidRefmodVisibility();
   if (sub === 'shots') setShotsMode(state.video.shotsMode || 'frames', { silent: true });
   if (!expertOverride) {
@@ -1672,6 +1673,7 @@ export async function applyDetectedCutsFromVideo(videoPath) {
 }
 
 export async function aiVideoPrompt(btn, opts = {}) {
+  if (state.video.submode === 'inpaint' && (state.video.reframeMode === 'outpaint' || state.video.reframeMode === 'erase')) return invokeAction('runReframeAiPolish', btn);
   const i18n = _vsGetI18n();
   const btnEl = btn || [...document.querySelectorAll('button[onclick*="aiVideoPrompt"]')].find(b => b.offsetParent !== null) || null;
   const orig = btnEl ? i18n.sourceText(btnEl) : '';

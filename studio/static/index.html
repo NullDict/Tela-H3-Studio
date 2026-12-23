@@ -477,17 +477,19 @@
           <div class="drop" id="bVidLastDrop" onclick="pickFile('vidLast')"><div style="font-weight:600;">结束尾帧图</div><div class="sub">画面终点</div></div>
         </div>
         <div id="bv-inp-box" class="stack hidden" style="gap:8px;">
-          <div class="g2">
-            <div class="drop" id="bVidCanvasDrop" onclick="pickFile('vidCanvas')"><div style="font-weight:600;">原视频底板 (--canvas)</div><div class="sub">自动保留原视频音轨</div></div>
+          <div id="bvReframeModeBar"></div>
+          <div class="drop" id="bVidCanvasDrop" onclick="pickFile('vidCanvas')"><div style="font-weight:600;">原视频底板 (--canvas)</div><div class="sub">自动保留原视频音轨</div></div>
+          <div id="bvClassicInpaintWrap" class="stack" style="gap:8px;">
             <div class="drop" id="bVidMaskDrop" onclick="pickFile('vidMask')"><div style="font-weight:600;">黑白遮罩 (--mask)</div><div class="sub">白=重绘 · 黑=保留 · 可选</div></div>
+            <div class="inp-ctrl-row">
+              <label>重绘强度 <input type="number" class="mono" id="bvDenoise" value="0.85" min="0.05" max="1" step="0.05" style="width:62px;" oninput="syncInpaintField('video','denoise',this.value)" /></label>
+              <label>膨胀 <input type="number" class="mono" id="bvMaskGrow" value="0" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskGrow',this.value)" /></label>
+              <label>羽化 <input type="number" class="mono" id="bvMaskFeather" value="8" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskFeather',this.value)" /></label>
+              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="bvMaskInv" onchange="syncInpaintField('video','maskInvert',this.checked)" /> 反选</label>
+              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--blue);font-weight:600;"><input type="checkbox" id="bvFacefix" onchange="syncInpaintField('video','facefix',this.checked)" /> 局部精修</label>
+            </div>
           </div>
-          <div class="inp-ctrl-row">
-            <label>重绘强度 <input type="number" class="mono" id="bvDenoise" value="0.85" min="0.05" max="1" step="0.05" style="width:62px;" oninput="syncInpaintField('video','denoise',this.value)" /></label>
-            <label>膨胀 <input type="number" class="mono" id="bvMaskGrow" value="0" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskGrow',this.value)" /></label>
-            <label>羽化 <input type="number" class="mono" id="bvMaskFeather" value="8" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskFeather',this.value)" /></label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="bvMaskInv" onchange="syncInpaintField('video','maskInvert',this.checked)" /> 反选</label>
-            <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--blue);font-weight:600;"><input type="checkbox" id="bvFacefix" onchange="syncInpaintField('video','facefix',this.checked)" /> 局部精修</label>
-          </div>
+          <div id="bvReframeRoot" class="hidden"></div>
         </div>
         <div id="bv-shots-box" class="stack hidden" style="gap:8px;">
           <div class="seg shots-mode-seg" id="bShotsModeSeg">
@@ -1173,18 +1175,20 @@
             <div class="drop" id="pVidLastDrop" onclick="pickFile('vidLast')"><div style="font-weight:600;">结束尾帧图</div><div class="sub">--last-frame</div></div>
           </div>
           <div id="pv-inp-box" class="stack hidden" style="gap:8px;">
-            <div class="g2">
-              <div class="drop" id="pVidCanvasDrop" onclick="pickFile('vidCanvas')"><div style="font-weight:600;">原视频底板 (--canvas)</div><div class="sub">自动保留原视频音轨</div></div>
+            <div id="pvReframeModeBar"></div>
+            <div class="drop" id="pVidCanvasDrop" onclick="pickFile('vidCanvas')"><div style="font-weight:600;">原视频底板 (--canvas)</div><div class="sub">自动保留原视频音轨</div></div>
+            <div id="pvClassicInpaintWrap" class="stack" style="gap:8px;">
               <div class="drop" id="pVidMaskDrop" onclick="pickFile('vidMask')"><div style="font-weight:600;">黑白遮罩 (--mask)</div><div class="sub">白=重绘 · 黑=保留</div></div>
+              <div class="inp-ctrl-row">
+                <label>denoise <input type="number" class="mono" id="pvDenoise" value="0.85" min="0.05" max="1" step="0.05" style="width:62px;" oninput="syncInpaintField('video','denoise',this.value)" /></label>
+                <label>grow <input type="number" class="mono" id="pvMaskGrow" value="0" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskGrow',this.value)" /></label>
+                <label>feather <input type="number" class="mono" id="pvMaskFeather" value="8" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskFeather',this.value)" /></label>
+                <label>diff <select id="pvDiffDiff" onchange="syncInpaintField('video','diffDiffusion',this.value)"><option value="auto">auto</option><option value="on">on</option><option value="off">off</option></select></label>
+                <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="pvMaskInv" onchange="syncInpaintField('video','maskInvert',this.checked)" /> invert</label>
+                <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--blue);font-weight:600;"><input type="checkbox" id="pvFacefix" onchange="syncInpaintField('video','facefix',this.checked)" /> --facefix</label>
+              </div>
             </div>
-            <div class="inp-ctrl-row">
-              <label>denoise <input type="number" class="mono" id="pvDenoise" value="0.85" min="0.05" max="1" step="0.05" style="width:62px;" oninput="syncInpaintField('video','denoise',this.value)" /></label>
-              <label>grow <input type="number" class="mono" id="pvMaskGrow" value="0" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskGrow',this.value)" /></label>
-              <label>feather <input type="number" class="mono" id="pvMaskFeather" value="8" min="0" max="64" style="width:52px;" oninput="syncInpaintField('video','maskFeather',this.value)" /></label>
-              <label>diff <select id="pvDiffDiff" onchange="syncInpaintField('video','diffDiffusion',this.value)"><option value="auto">auto</option><option value="on">on</option><option value="off">off</option></select></label>
-              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;"><input type="checkbox" id="pvMaskInv" onchange="syncInpaintField('video','maskInvert',this.checked)" /> invert</label>
-              <label style="display:flex;align-items:center;gap:4px;cursor:pointer;color:var(--blue);font-weight:600;"><input type="checkbox" id="pvFacefix" onchange="syncInpaintField('video','facefix',this.checked)" /> --facefix</label>
-            </div>
+            <div id="pvReframeRoot" class="hidden"></div>
           </div>
           <div id="pv-shots-box" class="stack hidden" style="gap:8px;">
             <div class="seg shots-mode-seg" id="pShotsModeSeg">
@@ -4264,6 +4268,7 @@
     "tela/components/media-prompt": "/static/js/components/media-prompt.js",
     "tela/workspaces/image-upscale": "/static/js/workspaces/image-upscale.js",
     "tela/workspaces/video-swap": "/static/js/workspaces/video-swap.js",
+    "tela/workspaces/video-reframe": "/static/js/workspaces/video-reframe.js",
     "tela/components/stage-gallery": "/static/js/components/stage-gallery.js",
     "tela/workspaces/preflight-queue": "/static/js/workspaces/preflight-queue.js",
     "tela/workspaces/preset-workshop": "/static/js/workspaces/preset-workshop.js",

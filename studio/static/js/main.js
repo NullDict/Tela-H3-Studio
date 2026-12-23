@@ -48,6 +48,7 @@ import {
   syncSwapField,
   setShotsMode,
 } from './workspaces/video-swap.js';
+import { initVideoReframe } from './workspaces/video-reframe.js';
 import { loadGallery, pauseAllStageVideos, releaseStageVideos } from './components/stage-gallery.js';
 import {
   loadStatus,
@@ -105,6 +106,7 @@ export async function bootStudioApp() {
   restoreWorkspacePrefs();
   initPresetWorkshop();
   initBeginnerWizard();
+  initVideoReframe();
   syncAllSearchSelects();
   store._workspacePrefsReady = true;
   schedulePreview(true);
