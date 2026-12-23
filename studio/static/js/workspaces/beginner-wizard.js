@@ -128,7 +128,10 @@ function _bwPresetPrepTag(preset, t) {
   if (t === 'image') return sub === 'inpaint' ? '需传底图遮罩' : '写词即出';
   if (sub === 'fl2va') return '需传首尾帧';
   if (sub === 'multiref') return '需传角色图';
-  if (sub === 'inpaint') return '需传视频遮罩';
+  if (sub === 'inpaint') {
+    const rm = preset?.slots?.base?.reframe_mode || preset?.params?.reframe_mode || '';
+    return rm === 'outpaint' ? '需传原视频' : (rm === 'erase' ? '需传视频并涂抹' : '需传视频遮罩');
+  }
   if (sub === 'extend') return '需传前续视频';
   return '写词即出';
 }
@@ -556,6 +559,8 @@ export function renderBeginnerPresetDocks() {
       notice.innerHTML = `<div class="bw-swap-tip is-info" style="margin-bottom:10px;"><span>👤 <b>多图参考 / 锁脸模式：</b>必须上传至少 1 张人物参考图（底座已自动锁定为 Ref2VA 模型）。</span></div>`;
     } else if (vsub === 'extend') {
       notice.innerHTML = `<div class="bw-swap-tip is-info" style="margin-bottom:10px;"><span>🎞️ <b>视频无缝续拍：</b>上传上一段 MP4 / MOV 视频，系统会无缝接续原片动作和声音继续往下拍。</span></div>`;
+    } else if (vsub === 'inpaint' && (state.video?.reframeMode === 'outpaint' || state.video?.reframeMode === 'erase')) {
+      notice.innerHTML = `<div class="bw-swap-tip is-info" style="margin-bottom:10px;"><span>${state.video.reframeMode === 'outpaint' ? '↔️ <b>AI 视频扩画幅：</b>上传原视频后选择目标比例并调整位置，可选预览 H3-Image 首帧补全。' : '🧽 <b>涂抹/框选救片：</b>上传原视频后在首帧框选或涂抹穿帮杂物（自动矩形块化防重画人影）。'}</span></div>`;
     } else { notice.innerHTML = ''; }
   }
   const vidPromptCard = document.getElementById('bVidPromptCard');
@@ -647,6 +652,10 @@ export function pwWizNext(t) {
     }
     if (state.video.submode === 'extend' && !state.video.extendPath) {
       return toast('请先上传前续视频片段，再进入下一步');
+    }
+    if (state.video.submode === 'inpaint' && (state.video.reframeMode === 'outpaint' || state.video.reframeMode === 'erase')) {
+      if (!state.video.canvasPath) return toast('请先上传原视频底板，再进入下一步');
+      if (state.video.reframeMode === 'erase' && !(state.video.reframeRegions || []).some(r => r.shape !== 'eraser')) return toast('请先在画面上涂抹或框选要消除/替换的区域');
     }
   }
   if (idx >= 0 && idx + 1 < steps.length) pwWizGo(tk, steps[idx + 1].key);
@@ -755,6 +764,7 @@ export function pwApplyPresetToBeginner(t, presetId, opts = {}) {
   if (t === 'video') {
     const sub = compiled.slots.base.submode || 'standard';
     if (['standard', 'fl2va', 'multiref', 'inpaint', 'extend'].includes(sub)) setVidSubmode(sub);
+    invokeAction('applyReframePresetParams', compiled.params, compiled.slots);
     if (sub === 'extend') syncVidField('aspect', 'auto');
     else if (state.video.aspect === 'auto') syncVidField('aspect', (compiled.slots.base.aspect && compiled.slots.base.aspect !== 'auto') ? compiled.slots.base.aspect : '16:9');
     if (compiled.slots.base.mp) syncVidField('mp', String(compiled.slots.base.mp));

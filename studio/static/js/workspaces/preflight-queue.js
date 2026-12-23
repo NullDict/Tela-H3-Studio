@@ -35,6 +35,7 @@ import {
   syncExtendField, syncSwapField, syncVidField, toggleExpertOverride, updateBeginnerSyncBanner,
 } from './video-swap.js';
 import { applyQueueSnapshot } from './task-drawer.js';
+import { augmentVideoReframePayload, validateVideoReframe } from './video-reframe.js';
 
 function _pqGetI18n() {
   return typeof I18n !== 'undefined' ? I18n : globalThis.I18n;
@@ -589,6 +590,7 @@ function _pqOverlayBeginnerPreset(kind, body) {
     if (p.latent_upscaler_denoise != null) out.latent_upscaler_denoise = Number(p.latent_upscaler_denoise);
     if (p.mp && !out.mp) out.mp = String(p.mp);
     if (kind === 'video' && p.dwd_adapter != null) out.dwd_adapter = p.dwd_adapter;
+  if (kind === 'video' && p.reframe_mode != null) out.reframe_mode = p.reframe_mode;
     if (kind === 'swap' && p.swap_engine) out.swap_engine = p.swap_engine;
     if (kind === 'swap' && p.pins != null && !state.swap.pins) out.pins = String(p.pins);
     if (kind === 'swap' && p.keyframe_until != null) out.keyframe_until = Number(p.keyframe_until);
@@ -780,7 +782,7 @@ function _pqBuildVideoPayload(forSubmit = false) {
         return copy;
       })
     : [];
-  return _pqOverlayBeginnerPreset('video', {
+  return _pqOverlayBeginnerPreset('video', augmentVideoReframePayload({
     checkpoint: ckptVal,
     lora: state.video.lora, lora_strength: state.video.loraStr,
     lora_mode: isPro ? document.getElementById('pvLoraMode').value : 'auto',
@@ -871,7 +873,7 @@ function _pqBuildVideoPayload(forSubmit = false) {
     ..._pqSharedV0521Fields('pv', isPro),
     extra_args: isPro ? document.getElementById('pvExtra').value : '',
     expert_override: isPro && expertOverride
-  });
+  }));
 }
 
 export function buildVideoPayload(forSubmit = false) {
@@ -939,6 +941,7 @@ function _pqValidateVideo() {
     if (!(state.video.multiItems || []).length && !(state.video.refmods || []).length && !state.video.firstPath && !state.video.lastPath) return '多参合拍模式请先添加至少 1 个参考素材、RefMod 或首尾帧';
   }
   if (vsub === 'inpaint') {
+    const rfErr = validateVideoReframe(); if (rfErr) return rfErr;
     if (!state.video.canvasPath) return '局部重绘模式请先上传原视频底板 (--canvas)';
     if (state.video.facefix && !state.video.maskPath) return '开启局部精修 (--facefix) 请同时上传黑白遮罩 (--mask)';
   }
@@ -946,7 +949,7 @@ function _pqValidateVideo() {
   if (vsub === 'dub' && !state.video.dubPath) return '无损配音模式请先上传待配音原视频 (--dub)';
   if (vsub === 'shots') {
     if (!(state.video.shots || []).some(s => (s.prompt || '').trim())) return '请至少填写第 1 镜的分镜提示词';
-  } else if (!state.video.prompt.trim()) {
+  } else if (!(vsub === 'inpaint' && state.video.reframeMode !== 'classic') && !state.video.prompt.trim()) {
     return '请先输入画面与声音描述';
   }
   return '';
@@ -1030,7 +1033,7 @@ export function schedulePreview(immediate = false) {
   if (_workspacePrefsReady) saveWorkspacePrefs();
   if (appStatus) {
     const p = buildTaskPayload(false);
-    const key = JSON.stringify([task, appStatus.config?.models_dir, p.swap_engine, p.video_submode,
+    const key = JSON.stringify([task, appStatus.config?.models_dir, p.swap_engine, p.video_submode, p.reframe_mode,
       p.image_submode, p.checkpoint, p.lora, p.lora2, p.extra_loras, p.text_encoder, p.image_vae, p.upscaler]);
     if (key !== readinessKey) {
       readinessKey = key;

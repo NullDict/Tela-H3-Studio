@@ -9,6 +9,7 @@
   "js/workspaces/image-upscale.js",
   "js/workspaces/video-storyboard.js",
   "js/workspaces/video-swap.js",
+  "js/workspaces/video-reframe.js",
   "js/components/stage-gallery.js",
   "js/workspaces/task-drawer.js",
   "js/workspaces/preflight-queue.js",

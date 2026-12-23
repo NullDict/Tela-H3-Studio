@@ -9,6 +9,7 @@ import { esc, numOr, toast, registerActions, invokeAction, syncLayoutStickyOffse
 import { callApiJson } from '../core/api-stream.js';
 import { openModelsHighlight } from '../modals/system-modals.js';
 import { renderRecipePills } from './preflight-queue.js';
+import { REFRAME_SCENE_CARDS, checkReframeMissing, collectReframeRequiredModels } from './video-reframe.js';
 
 const _PW_DEFAULT_RECIPE_KEY = 'tela.ui.default_workshop_recipe';
 const _PW_CZX15_KNOTS = '1,0.99,0.975,0.95,0.915,0.87,0.81,0.735,0.645,0.545,0.435,0.325,0.22,0.13,0.055,0';
@@ -39,7 +40,7 @@ const _PW_CAT_GROUPS = {
     { id: 'cinema', label: '🎬 高清电影模式', hint: 'CZX 15 步招牌电影渐进流，二采 / 超分插件可选' },
     { id: 'mainstream', label: '★ 常用主力', hint: 'Pika 与 LightX2V 双主力，支持切换步数模型与挂插件' },
     { id: 'fast', label: '⚡ 快速抽卡验证', hint: 'AnyFlow / pi-H3 / 8G–12G 小显存稳跑，小显卡也可用' },
-    { id: 'modes', label: '🎞️ 专场模式', hint: '多图人物锁脸（Ref2VA）与视频无缝续拍（Extend）' },
+    { id: 'modes', label: '🎞️ 专场模式', hint: '多图锁脸、视频续拍与 ReFrame 扩画幅/涂抹救片' },
   ],
   swap: [
     { id: 'viggle_blend', label: '⚡ Viggle 换人', hint: '首帧融图锁第 0 帧最稳，或自由动作换人' },
@@ -80,6 +81,7 @@ const _PW_SCENE_CARDS = [
   { id: 'scene_lowvram', recipeId: '', targetTask: 'video', category: 'fast', icon: '🛡️', title: '8G–12G 小显存稳跑流', desc: '自动开启低显存流式加载、内存卸载与分块保护，小卡也能安心出片。', chips: ['防爆保护', '小显存'], recommendedVram: 8, tiers: ['low_8_12g', 'unknown'], slots: _pwMakeSlots({ base: { submode: 'standard', mp: '0.5' }, sampling: { ..._pwSmpOv('pika6'), allow_variants: [] }, loras: { primary: 'auto_pika' }, upscale: { latent: 'off', pixel: 'off', pixel_tile: 512 }, hardware: { vram_policy: 'low_vram', refiner_residency: 'host', metadata_mode: 'sidecar', preload_codecs: 'off' } }) },
   { id: 'scene_multiref', recipeId: '', targetTask: 'video', category: 'modes', icon: '👤', title: '多图人物锁脸（Ref2VA）', desc: '必须上传至少 1 张人物参考图，自动锁定 Ref2VA 底座保一致。', chips: ['锁 Ref2VA', '必传参考图'], recommendedVram: 16, tiers: [], variants: ['pika6', 'lightx2v8', 'anyflow6'], slots: _pwMakeSlots({ base: { submode: 'multiref', prefer_role: 'ref2va' }, sampling: { ..._pwSmpOv('pika6'), allow_variants: ['pika6', 'lightx2v8', 'anyflow6'] }, loras: { primary: 'auto_pika' }, upscale: { latent: '3d_conv_v1', latent_enabled: false, pixel: 'relayvsr', pixel_enabled: false } }) },
   { id: 'scene_extend', recipeId: '', targetTask: 'video', category: 'modes', icon: '🎞️', title: '视频无缝续拍（Extend）', desc: '接着已有视频的动作惯性与声音继续往下拍，画幅自动跟随原视频。', chips: ['无缝续拍', '自动画幅'], recommendedVram: 12, tiers: [], variants: ['pika6', 'lightx2v8'], slots: _pwMakeSlots({ base: { submode: 'extend', prefer_role: 'fl2va', aspect: 'auto', mp: '0.98', seconds: 5 }, sampling: { ..._pwSmpOv('pika6'), allow_variants: ['pika6', 'lightx2v8'] }, loras: { primary: 'auto_pika' }, upscale: { latent: 'off', pixel: 'relayvsr', pixel_enabled: false } }) },
+  ...REFRAME_SCENE_CARDS,
 ];
 
 const _PW_EXTRA_TASK_CARDS = {
@@ -221,6 +223,7 @@ function _pwCheckSlotMissing(slotKey, customSlots = null) {
     return { pkgId: 'adapter_pih3_4step_dwd', label: '缺少 pi-H3 DWD 权重 · 点此去模型管家补齐' };
   }
   if (slotKey === 'loras') {
+    const rfMiss = checkReframeMissing(s, m); if (rfMiss) return rfMiss;
     const loras = m.available_loras || [];
     const p = s.loras.primary || 'none';
     const wantRef = pi.isRefLocked || s.base.prefer_role === 'ref2va';
@@ -271,6 +274,7 @@ function _pwCollectRequiredModels(slotsObj) {
   const pxPkg = pi.pixelActive ? { relayvsr: 'relayvsr_x2_dit', 'relayvsr-x4': 'relayvsr_x4_dit', 'seedvr2-3b': 'seedvr2_3b_dit', 'seedvr2-7b': 'seedvr2_7b_sharp_dit' }[pi.pixelModel] : '';
   if (pxPkg) push(pxPkg);
   if (s.bonus.controlnet && s.bonus.controlnet !== 'off') push('controlnet_union_v2_int8');
+  collectReframeRequiredModels(s, push);
   return req;
 }
 
@@ -472,7 +476,7 @@ export function _pwCompileToV2Payload(customSlots = null) {
     dual_pass_lora_strength: Number(s.dual_pass?.pass2_lora_strength ?? 1.0),
     dual_pass_extra_loras: t !== 'image' && s.dual_pass?.enabled ? (s.dual_pass.pass2_extra_loras || []).filter(x => x && x.file).map(x => ({ file: x.file, strength: Number(x.strength ?? 0.8), mode: x.mode || 'auto' })) : [],
   };
-  if (t === 'video') { params.video_submode = s.base.submode || 'standard'; params.mp = s.base.mp || '0.98'; params.seconds = Number(s.base.seconds) || 5; }
+  if (t === 'video') { params.video_submode = s.base.submode || 'standard'; params.mp = s.base.mp || '0.98'; params.seconds = Number(s.base.seconds) || 5; if (s.base.reframe_mode) params.reframe_mode = s.base.reframe_mode; }
   else if (t === 'image') { params.image_submode = s.base.submode || 'standard'; params.megapixels = s.base.mp || '4mp'; }
   else {
     params.swap_engine = s.base.submode || 'ref2va'; params.mp = s.base.mp || '0.98';
@@ -1058,7 +1062,7 @@ function _pwRenderConfigCard(item, isSaved, gpu, defId, showTaskTag, catLabel = 
   const name = isSaved ? item.name : item.title;
   const healthShort = health.status === 'ok' ? '🟢 可用' : (health.status === 'missing' ? `🟠 缺${health.missingCount}` : (health.status === 'over' ? '🔴 显存紧' : '🟡 偏紧'));
   const stepBrief = t === 'image' ? `${Number(slots.sampling.steps) || 6}步` : (slots.base.submode === 'viggle_swap' && slots.base.role_input_mode === 'blended_frame' ? '融图·锁0帧' : (slots.sampling.preset === 'czx15' ? '15步电影' : (slots.sampling.knots ? `${Math.max(1, slots.sampling.knots.split(',').length - 1)}步` : `${slots.sampling.steps || 6}步`)));
-  const modeTag = t === 'video' ? ({ standard: '文生/单图', fl2va: '首尾帧', multiref: '锁脸·Ref2VA', extend: '续拍' }[slots.base.submode] || '') : '';
+  const modeTag = t === 'video' ? ({ standard: '文生/单图', fl2va: '首尾帧', multiref: '锁脸·Ref2VA', extend: '续拍', inpaint: slots.base.reframe_mode === 'outpaint' ? 'AI扩画幅' : (slots.base.reframe_mode === 'erase' ? '涂抹救片' : '局部重绘') }[slots.base.submode] || '') : '';
   const accelTag = [t !== 'image' && slots.sampling.spark_mode === 'off' ? 'Dense' : '', slots.base.attn_quant && slots.base.attn_quant !== 'auto' ? `Attn:${String(slots.base.attn_quant).toUpperCase()}` : ''].filter(Boolean).join('·');
   const varHtml = !isSaved && Array.isArray(item.variants) && item.variants.length ? item.variants.map(vid => { const vp = _pwSmpById(vid); return vp ? `<button type="button" class="pw-var-pill ${slots.sampling.preset === vid ? 'active' : ''}" onclick="event.stopPropagation();pwPickCardVariant('${esc(item.id)}','${esc(vid)}')">${esc(vp.pill || vp.badge)}</button>` : ''; }).join('') : '';
   const plugHtml = !isSaved

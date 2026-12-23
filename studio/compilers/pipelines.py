@@ -13,6 +13,7 @@ from studio.compilers.media_grid import (
     HARD_SINGLE_WINDOW_FRAMES,
     MAX_SAFE_SINGLE_PASS_SECONDS,
     MULTISTEP_SAMPLERS,
+    PIKA_6STEP_KNOTS,
     _analyze_video_window_safety,
     _is_audio_path,
     _is_video_path,
@@ -858,6 +859,22 @@ def compile_video_plan(
     is_dub = (submode == "dub") or bool(dub_p)
     extend_p = (getattr(req, "extend_clip", "") or "").strip()
     is_extend = (submode == "extend") or bool(extend_p)
+    reframe_mode = (getattr(req, "reframe_mode", "") or "").strip().lower()
+    is_reframe = (not is_dub and submode == "inpaint" and reframe_mode in ("outpaint", "erase"))
+    if is_reframe:
+        if reframe_mode == "outpaint":
+            rf_asp = (getattr(req, "reframe_target_aspect", "") or req.aspect or "16:9").strip()
+            target_size = resolve_video_size(rf_asp, req.mp or "0.98", req.size or "")
+            tw, th = [int(x) for x in target_size.split("x")]
+        else:
+            rf_src_p = (req.canvas_path or "").strip()
+            if rf_src_p and Path(rf_src_p).is_file():
+                rf_meta = app_attr("probe_media_file", probe_media_file)(Path(rf_src_p))
+                rw = int(rf_meta.get("width") or 0)
+                rh = int(rf_meta.get("height") or 0)
+                if rw > 0 and rh > 0:
+                    tw, th = align32(rw), align32(rh)
+                    target_size = f"{tw}x{th}"
 
     if is_dub and dub_p and Path(dub_p).is_file():
         dub_meta = app_attr("probe_media_file", probe_media_file)(Path(dub_p))
@@ -926,6 +943,35 @@ def compile_video_plan(
     req_knots_in = req.knots
     req_shift_in = req.shift
     req_cfg_in = float(req.cfg if req.cfg is not None else 1.0)
+    eff_lora_mode = req.lora_mode
+    reframe_lora_found = ""
+    reframe_pika_found = ""
+    if is_reframe:
+        avail_loras_rf = scan_vid.get("available_loras", [])
+        reframe_lora_found = next(
+            (str(l.get("filename") or "") for l in avail_loras_rf if "reframe" in str(l.get("filename") or "").lower()),
+            "",
+        )
+        reframe_pika_found = next(
+            (
+                str(l.get("filename") or "")
+                for l in avail_loras_rf
+                if "pika" in str(l.get("filename") or "").lower() and str(l.get("role") or "").lower() == "ref2va"
+            ),
+            "",
+        ) or next(
+            (str(l.get("filename") or "") for l in avail_loras_rf if "pika" in str(l.get("filename") or "").lower()),
+            "",
+        )
+        req_lora_in = reframe_lora_found or "ReFrameVideo-H3-LoRA-v1.safetensors"
+        eff_lora_mode = "branch"
+        if not req.expert_override:
+            if (req_sampler_in or "").strip().lower() in ("", "auto", "lcm"):
+                req_sampler_in = "res_multistep"
+            if not (req_knots_in or "").strip() and req_steps_in in (0, 6):
+                req_knots_in = PIKA_6STEP_KNOTS
+                req_steps_in = 0
+            req_cfg_in = 1.0
     raw_shots_list = req.shots if isinstance(req.shots, list) else []
     if submode == "shots" and follow_first and raw_shots_list and isinstance(raw_shots_list[0], dict):
         sh0 = raw_shots_list[0]
@@ -995,9 +1041,17 @@ def compile_video_plan(
         getattr(req, "extra_loras", None),
         legacy_lora2=req.lora2,
         legacy_lora2_strength=req.lora2_strength,
-        default_mode=req.lora_mode,
+        default_mode=eff_lora_mode,
         primary_lora=effective_lora,
     )
+    if is_reframe:
+        pika_entry_name = reframe_pika_found or "pika_h3_flex_ref2va_v1_bf16.safetensors"
+        if not any("pika" in str(x.get("file") or "").lower() for x in vid_extra_loras):
+            vid_extra_loras.insert(0, {"file": pika_entry_name, "strength": 1.0, "mode": "branch"})
+        else:
+            for ex in vid_extra_loras:
+                if "pika" in str(ex.get("file") or "").lower():
+                    ex["mode"] = "branch"
     for ex in vid_extra_loras:
         ex["cli_file"] = res_spec_fn(ex["file"], scan_vid.get("available_loras", []))
 
@@ -1008,7 +1062,7 @@ def compile_video_plan(
         effective_lora=effective_lora,
         lora2_file=req.lora2,
         extra_loras=vid_extra_loras,
-        lora_mode=req.lora_mode,
+        lora_mode=eff_lora_mode,
         dwd_adapter=resolved_dwd,
         dit_quant=req.dit_quant,
         text_quant=text_quant,
@@ -1097,7 +1151,41 @@ def compile_video_plan(
 
     mask_p = (req.mask_path or "").strip()
     denoise_val = float(req.denoise if req.denoise is not None else 0.85)
+    if is_reframe and not req.expert_override:
+        denoise_val = 1.0
     if submode == "inpaint":
+        if is_reframe:
+            if not reframe_lora_found:
+                _add_conflict(
+                    conflicts,
+                    cid="reframe_lora_missing",
+                    layer="L2",
+                    severity="error",
+                    hard=True,
+                    message="ReFrame 扩画幅/局部救片需要安装 ReFrameVideo-H3-LoRA-v1.safetensors，请先在「模型管家」下载。",
+                )
+            if not reframe_pika_found:
+                _add_conflict(
+                    conflicts,
+                    cid="reframe_pika_lora_missing",
+                    layer="L2",
+                    severity="error",
+                    hard=True,
+                    message="ReFrame 6步极速重绘需要叠挂 Pika Ref2VA 加速 LoRA，请先在「模型管家」补齐。",
+                )
+            if (
+                bool(getattr(req, "reframe_auto_first_frame", True))
+                and not (getattr(req, "reframe_first_frame_path", "") or "").strip()
+                and not bool(scan_vid.get("has_h3_image_dit"))
+            ):
+                _add_conflict(
+                    conflicts,
+                    cid="reframe_no_h3_image",
+                    layer="L1",
+                    severity="warn",
+                    hard=False,
+                    message="未检测到 H3-Image 首帧模型，执行时将跳过自动首帧补全（仍可生成，下载 H3-Image 可显著提升稳定性）。",
+                )
         if not ver_at_least(tela_ver, (0, 5, 0)):
             _add_conflict(conflicts, cid="inpaint_requires_050", layer="L0", severity="error", hard=True, message=f"局部重绘 (--canvas) 需 tela v0.5.0+（当前为 tela {tela_ver}）。")
         if not canvas_p and not is_preview:
@@ -1662,7 +1750,7 @@ def compile_video_plan(
             elif not vid_refs and not aud_refs:
                 audio_arg = "generate"
         elif submode == "inpaint" and audio_arg == "auto":
-            audio_arg = canvas_p or "generate"
+            audio_arg = (("<rough_cut.mp4>" if (is_reframe and is_preview and not canvas_p.lower().endswith("rough_cut.mp4")) else canvas_p) or "generate")
         elif len(aud_refs) >= 2 and audio_arg not in ("generate", "none"):
             audio_arg = "generate"
 
@@ -1713,8 +1801,8 @@ def compile_video_plan(
         cuda_graph=req.cuda_graph,
         ref_vlm_drop=req.ref_vlm_drop,
         ref_cache=req.ref_cache,
-        lora_strength=req.lora_strength,
-        lora_mode=req.lora_mode,
+        lora_strength=1.0 if is_reframe else req.lora_strength,
+        lora_mode=eff_lora_mode,
         lora2_file=req.lora2,
         lora2_strength=req.lora2_strength,
         extra_loras=vid_extra_loras,
@@ -1873,35 +1961,69 @@ def compile_video_plan(
         if req.last_frame.strip():
             cmd += ["--last-frame", req.last_frame.strip()]
     elif submode == "inpaint":
-        cmd += ["--canvas", canvas_p or "<canvas_video>"]
-        mask_spec = _build_mask_cli_spec(mask_p, invert=req.mask_invert, grow=req.mask_grow, feather=req.mask_feather)
-        if mask_spec:
-            cmd += ["--mask", mask_spec]
-        cmd += ["--denoise", f"{denoise_val:g}"]
-        dd = (req.diff_diffusion or "auto").strip().lower()
-        if dd in ("auto", "on", "off") and (dd != "auto" or mask_spec):
-            cmd += ["--diff-diffusion", dd]
-        if req.facefix:
-            cmd += ["--facefix"]
-        if img_refs:
-            mp_cap = "0.92mp" if len(img_refs) <= 2 else "0.5mp"
+        if is_reframe:
+            rf_canvas_arg = canvas_p if (not is_preview or canvas_p.lower().endswith("rough_cut.mp4")) else "<rough_cut.mp4>"
+            rf_mask_arg = mask_p if mask_p else "<aligned_mask.mov>"
+            if is_preview and req.audio_mode in ("auto", "forced") and not audio_resolved.strip() and rf_canvas_arg == "<rough_cut.mp4>":
+                idx_aud = cmd.index("--audio")
+                cmd[idx_aud + 1] = "<rough_cut.mp4>"
+            cmd += ["--canvas", rf_canvas_arg]
+            rf_inv = False if not req.expert_override else req.mask_invert
+            rf_grow = 0 if not req.expert_override else req.mask_grow
+            rf_fth = 0 if not req.expert_override else req.mask_feather
+            mask_spec = _build_mask_cli_spec(rf_mask_arg, invert=rf_inv, grow=rf_grow, feather=rf_fth)
+            if mask_spec:
+                cmd += ["--mask", mask_spec]
+            cmd += ["--denoise", f"{denoise_val:g}"]
+            dd = "off" if not req.expert_override else ((req.diff_diffusion or "off").strip().lower())
+            if dd in ("auto", "on", "off"):
+                cmd += ["--diff-diffusion", dd]
+            rf_preview_imgs = list(img_refs)
+            rf_preview_vids = list(vid_refs)
+            if is_preview and not rf_preview_imgs and not rf_preview_vids:
+                ff_p = (getattr(req, "reframe_first_frame_path", "") or "").strip()
+                rep_p = (getattr(req, "reframe_replace_image", "") or "").strip()
+                if ff_p:
+                    rf_preview_imgs = [f"{ff_p}:match"]
+                elif bool(getattr(req, "reframe_auto_first_frame", True)):
+                    rf_preview_imgs = ["<picture_1.png>:match"]
+                if reframe_mode == "erase" and rep_p:
+                    rf_preview_imgs.append(rep_p)
+                rf_preview_vids = ["<video1_guide.mp4>"]
+            for rspec in rf_preview_imgs:
+                cmd += ["--ref", rspec]
+            for rspec in rf_preview_vids + aud_refs:
+                cmd += ["--ref", rspec]
+        else:
+            cmd += ["--canvas", canvas_p or "<canvas_video>"]
+            mask_spec = _build_mask_cli_spec(mask_p, invert=req.mask_invert, grow=req.mask_grow, feather=req.mask_feather)
+            if mask_spec:
+                cmd += ["--mask", mask_spec]
+            cmd += ["--denoise", f"{denoise_val:g}"]
+            dd = (req.diff_diffusion or "auto").strip().lower()
+            if dd in ("auto", "on", "off") and (dd != "auto" or mask_spec):
+                cmd += ["--diff-diffusion", dd]
+            if req.facefix:
+                cmd += ["--facefix"]
+            if img_refs:
+                mp_cap = "0.92mp" if len(img_refs) <= 2 else "0.5mp"
+                for rspec in val_refs_fn(
+                    img_refs,
+                    conflicts=conflicts,
+                    tela_caps=tela_caps_vid,
+                    tela_ver=tela_ver,
+                    allow_window=True,
+                    default_size_fn=lambda _: mp_cap,
+                ):
+                    cmd += ["--ref", rspec]
             for rspec in val_refs_fn(
-                img_refs,
+                vid_refs + aud_refs,
                 conflicts=conflicts,
                 tela_caps=tela_caps_vid,
                 tela_ver=tela_ver,
                 allow_window=True,
-                default_size_fn=lambda _: mp_cap,
             ):
                 cmd += ["--ref", rspec]
-        for rspec in val_refs_fn(
-            vid_refs + aud_refs,
-            conflicts=conflicts,
-            tela_caps=tela_caps_vid,
-            tela_ver=tela_ver,
-            allow_window=True,
-        ):
-            cmd += ["--ref", rspec]
     elif submode == "multiref":
         ordered = img_refs + vid_refs + aud_refs
         mp_cap = "0.92mp" if len(img_refs) <= 2 else "0.5mp"
@@ -2234,6 +2356,7 @@ def compile_video_plan(
             "extra_loras": [{"file": x["file"], "strength": x["strength"], "mode": x["mode"]} for x in vid_extra_loras],
             "dwd_adapter": resolved_dwd,
             "video_submode": submode,
+            "reframe_mode": reframe_mode if is_reframe else "",
             "shots_count": len(norm_shots),
             "shots_follow_first": follow_first,
             "refmods": [rm["spec"] for rm in refmod_entries],

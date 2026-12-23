@@ -28,6 +28,7 @@ import {
   updateBeginnerSyncBanner,
 } from './video-swap.js';
 import { applyRecipe, renderRecipePills, schedulePreview } from './preflight-queue.js';
+import { applyReframePresetParams } from './video-reframe.js';
 import {
   _pwState,
   _pwGetStatus,
@@ -248,6 +249,7 @@ export async function pwApplyAndGo() {
 
   if (targetTask === 'video') {
     if (['standard', 'multiref', 'fl2va', 'inpaint', 'extend'].includes(s.base.submode)) setVidSubmode(s.base.submode);
+    applyReframePresetParams(compiled.params, s);
     if (!keepBeginner) {
       const matchedBuiltin = activeScene?.recipeId;
       if (matchedBuiltin && _pwGetRecipes().some(r => r.id === matchedBuiltin)) applyRecipe(matchedBuiltin, { preserveCanvas: false });
@@ -316,6 +318,7 @@ export async function pwApplyAndGo() {
 function _pwiApplyLiveTaskSlots(targetTask, s) {
   if (targetTask === 'video') {
     if (['standard', 'multiref', 'fl2va', 'inpaint', 'extend'].includes(s.base.submode)) setVidSubmode(s.base.submode);
+    applyReframePresetParams(null, s);
     syncVidField('aspect', s.base.aspect || '16:9'); syncVidField('mp', s.base.mp || '0.98'); syncVidField('audio', s.hardware.audio_mode || 'generate');
   } else if (targetTask === 'swap') {
     state.swap.roleInputMode = s.base.role_input_mode || 'character';

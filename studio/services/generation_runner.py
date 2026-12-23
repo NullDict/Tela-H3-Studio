@@ -1036,13 +1036,126 @@ def _worker_gen_video(
     tela_out_path: Path | None = None
     is_staged = False
     inpaint_temp_files: list[Path] = []
+    reframe_stage_dir: Path | None = None
     inpaint_trim_target = 0
-    ffmpeg_inp = find_fn("ffmpeg") if (not is_dub and submode == "inpaint" and canvas_p and Path(canvas_p).is_file() and _is_video_path(canvas_p)) else ""
+    reframe_mode = (getattr(req, "reframe_mode", "") or "").strip().lower()
+    is_reframe = (not is_dub and submode == "inpaint" and reframe_mode in ("outpaint", "erase"))
+    ffmpeg_inp = find_fn("ffmpeg") if (not is_dub and not is_reframe and submode == "inpaint" and canvas_p and Path(canvas_p).is_file() and _is_video_path(canvas_p)) else ""
     rc = -1
     eff: dict[str, Any] = {}
     effective_ckpt = ""
     effective_lora = ""
     try:
+        if is_reframe:
+            import time as _rf_time
+            from studio.services.reframe_prep import build_reframe_ref2va_prompt
+            from studio.services.reframe_service import run_reframe_first_frame_completion, run_reframe_prepare_service
+            from studio.schemas import ReframePrepareReq
+
+            if not canvas_p or not Path(canvas_p).is_file():
+                raise RuntimeError("请先上传原视频底板 (--canvas)")
+            if tasks is not None:
+                tasks.log("▶ [ReFrame 前处理] 正在生成平灰 RGB(128,128,128) 粗剪轨、32×32×(1+4+4) 无损遮罩与引导轨...")
+            reframe_stage_dir = safe_dir_fn() / f"reframe_{ts}_{uuid.uuid4().hex[:6]}"
+            reframe_stage_dir.mkdir(parents=True, exist_ok=True)
+            staged_replace_ref: Path | None = None
+            replace_ref_raw = str(getattr(req, "reframe_replace_image", "") or "").strip()
+            if reframe_mode == "erase" and replace_ref_raw:
+                rep_src = Path(replace_ref_raw)
+                if not rep_src.is_file():
+                    raise RuntimeError("找不到替换参考图文件")
+                staged_replace_ref = reframe_stage_dir / f"replace_ref{rep_src.suffix.lower() or '.png'}"
+                shutil.copy2(rep_src, staged_replace_ref)
+            rf_req = ReframePrepareReq(
+                canvas_path=canvas_p,
+                mode=reframe_mode,
+                target_aspect=str(getattr(req, "reframe_target_aspect", "") or req.aspect or "16:9"),
+                mp=req.mp or "0.98",
+                size=req.size or "",
+                anchor_x=float(getattr(req, "reframe_anchor_x", 0.5) if getattr(req, "reframe_anchor_x", None) is not None else 0.5),
+                anchor_y=float(getattr(req, "reframe_anchor_y", 0.5) if getattr(req, "reframe_anchor_y", None) is not None else 0.5),
+                zoom=float(getattr(req, "reframe_zoom", 1.0) if getattr(req, "reframe_zoom", None) is not None else 1.0),
+                regions=list(getattr(req, "reframe_regions", None) or []),
+                mask_blend_band=int(getattr(req, "reframe_mask_blend_band", 24) if getattr(req, "reframe_mask_blend_band", None) is not None else 24),
+                scene_desc=str(getattr(req, "reframe_scene_desc", "") or ""),
+                target_desc=str(getattr(req, "reframe_target_desc", "") or ""),
+                seconds=float(req.seconds or 0.0),
+                replace_ref_image=str(staged_replace_ref) if staged_replace_ref else "",
+            )
+            prep_info = run_reframe_prepare_service(rf_req, work_dir=reframe_stage_dir)
+            target_size = str(prep_info["target_size"])
+            frames = int(prep_info["aligned_frames"])
+
+            pic1_p = str(getattr(req, "reframe_first_frame_path", "") or "").strip()
+            if pic1_p and Path(pic1_p).is_file():
+                if tasks is not None:
+                    tasks.log("复用用户已确认的首帧补全图")
+            elif bool(getattr(req, "reframe_auto_first_frame", True)):
+                pic1_p = ""
+                ff_res = run_reframe_first_frame_completion(
+                    prep_info,
+                    cfg,
+                    doc,
+                    seed=actual_seed,
+                    steps=6,
+                    allow_skip_if_missing=True,
+                    custom_first_frame_prompt=str(getattr(req, "reframe_first_frame_prompt", "") or ""),
+                    log_fn=(tasks.log if tasks is not None else None),
+                )
+                if ff_res.get("skipped"):
+                    if tasks is not None:
+                        tasks.log("提示：未检测到 H3-Image 首帧补全底座，跳过自动首帧补全，直接执行视频重绘。")
+                else:
+                    pic1_p = str(ff_res.get("first_frame_path") or "")
+                    if tasks is not None:
+                        tasks.log(f"首帧补全完成（{ff_res.get('elapsed_sec', 0)}s），等待显存释放后进入视频重绘...")
+                    _rf_time.sleep(3.0)
+            else:
+                pic1_p = ""
+
+            rf_refs = (
+                ([f"{pic1_p}:match"] if pic1_p else [])
+                + ([str(staged_replace_ref)] if staged_replace_ref else [])
+                + [str(prep_info["video1_guide_mp4"])]
+            )
+            if not prompt:
+                prompt = build_reframe_ref2va_prompt(
+                    mode=reframe_mode,
+                    scene_description=str(prep_info.get("scene_desc") or "a continuous realistic live-action scene"),
+                    target_description=str(prep_info.get("target_desc") or ""),
+                    has_picture_ref=bool(pic1_p),
+                    has_replace_ref=bool(staged_replace_ref),
+                )
+            elif not req.keep_raw_prompt and "<Video 1>" not in prompt:
+                prompt = build_reframe_ref2va_prompt(
+                    mode=reframe_mode,
+                    scene_description=prompt,
+                    target_description=str(prep_info.get("target_desc") or ""),
+                    has_picture_ref=bool(pic1_p),
+                    has_replace_ref=bool(staged_replace_ref),
+                )
+
+            eff_req = eff_req.model_copy(
+                update={
+                    "canvas_path": str(prep_info["rough_cut_mp4"]),
+                    "mask_path": str(prep_info["aligned_mask_mov"]),
+                    "ref_items": rf_refs,
+                    "denoise": 1.0,
+                    "diff_diffusion": "off",
+                    "mask_grow": 0,
+                    "mask_feather": 0,
+                    "mask_invert": False,
+                    "size": target_size,
+                    "aspect": "custom",
+                    "keep_raw_prompt": True,
+                }
+            )
+            if req.audio_mode in ("auto", "forced"):
+                if prep_info.get("has_audio"):
+                    audio_resolved = str(prep_info["rough_cut_mp4"])
+                else:
+                    audio_resolved = ""
+                    eff_req = eff_req.model_copy(update={"audio_mode": "generate"})
         if ffmpeg_inp:
             cmeta = probe_fn(Path(canvas_p))
             orig_cf = int(cmeta.get("nb_frames") or 0)
@@ -1195,6 +1308,8 @@ def _worker_gen_video(
                 sf.unlink(missing_ok=True)
             except OSError:
                 pass
+        if reframe_stage_dir is not None:
+            shutil.rmtree(reframe_stage_dir, ignore_errors=True)
     if rc != 0 or not out_path.is_file():
         err = tasks.last_tela_error() if tasks is not None else ""
         saved_s1 = str(plan.get("_preserved_stage1_path") or "").strip()
