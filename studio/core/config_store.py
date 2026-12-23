@@ -532,7 +532,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "video_preset": "",  # "" | p1..p7 | ultrafast..placebo
     "comfyui_fallback": True,  # Read-only $COMFYUI_MODELS fallback discovery
     "llm_provider": "api",  # api | local_agent
-    "llm_local_agent": "auto",  # auto | claude | codex | gemini | opencode | openclaw | ollama | lmstudio
+    "llm_local_agent": "auto",  # auto | antigravity | zcode | workbuddy | doubao | dsh | gemini | qwen | opencode | ollama | lmstudio | claude | codex | openclaw
     "llm_local_agent_model": "",
     "llm_api_base": "",
     "llm_api_key": "",

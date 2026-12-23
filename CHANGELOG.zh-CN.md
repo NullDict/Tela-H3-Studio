@@ -6,6 +6,17 @@
 
 ---
 
+## v0.5.8.1（2026-12-23）
+
+### 热修与体验补强
+- **修复配置中心「导入配置 / 导出 / 使用」在浏览器中无响应**：补全 `studio/static/js/main.js` 对 `preset-workshop-io.js` 的静态 ESM 导入，恢复配置中心导入、导出、应用与专业模式快速切换栏等全部 18 个动作；同时在架构测试中新增全模块从 `main.js` 的静态可达性门禁，防止后续拆模块再次遗漏。
+- **本地 AI Agent 新增豆包（`doubao` CLI）与升级 WorkBuddy / CodeBuddy**：
+  - 新增 **豆包 (`doubao`)** 自动探测（兼容 npm 全局 `doubao.cmd`、`~/.local/bin` 及 `~/Doubao` / `Bytedance/Doubao` 桌面端提示）与短文本 / 长文本 / 多参考图 `prompt.txt` 适配。
+  - 扩展 **WorkBuddy / CodeBuddy** 探测命令（`workbuddy` / `codebuddy` / `cbc`）、安装路径及 `~/.codebuddy` / `~/.workbuddy` 桌面端提示，并在“未装命令行”提示中直接展示安装命令（`npm i -g @tencent-ai/codebuddy-code` / `npm i -g @bytedance/doubao-cli`）。
+- **四段式热修版本号兼容**：自更新器 `parse_semver`、`BACKUP_NAME_RE` 与无限画布版本解析已支持四段式热修号（如 `v0.5.8.1`）。
+
+---
+
 ## v0.5.8（2026-12-23）
 
 ### 原生视频扩画（ReFrame）、双阶段无缝接力与预设工坊增强

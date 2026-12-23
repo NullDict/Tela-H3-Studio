@@ -6,6 +6,17 @@ All notable changes to **Tela Studio** are documented in this file.
 
 ---
 
+## v0.5.8.1 (2026-12-23)
+
+### Hotfix & Improvements
+- **Fixed Unresponsive Preset Center Import / Export / Apply in Browser**: Added the missing static ESM import for `preset-workshop-io.js` in `studio/static/js/main.js`, restoring all 18 Preset Center IO/apply actions (including Pro preset bars), and added a permanent browser-reachability assertion from `js/main.js` in `tests/test_refactor_arch.py`.
+- **Local AI Agents — Added Doubao (`doubao` CLI) & Expanded WorkBuddy / CodeBuddy**:
+  - Added auto-discovery and short/long/multi-image `prompt.txt` chat adapter for **Doubao (`doubao` CLI)**, including `~/Doubao` / `Bytedance/Doubao` desktop hints.
+  - Expanded **WorkBuddy / CodeBuddy** discovery to `workbuddy` / `codebuddy` / `cbc`, additional install paths, and `~/.codebuddy` / `~/.workbuddy` desktop hints, surfacing `install_hint` commands when CLI tools are missing.
+- **4-Segment Hotfix Version Support**: Updated `parse_semver` and `BACKUP_NAME_RE` in `studio/updater.py` and `studio/canvas_patch_updater.py` to support 4-segment hotfix versions such as `0.5.8.1`.
+
+---
+
 ## v0.5.8 (2026-12-23)
 
 ### Native Video Outpaint (ReFrame), Dual-Pass Handoff & Preset Workshop

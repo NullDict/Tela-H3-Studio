@@ -56,6 +56,7 @@ import {
   schedulePreview,
 } from './workspaces/preflight-queue.js';
 import { initPresetWorkshop } from './workspaces/preset-workshop.js';
+import './workspaces/preset-workshop-io.js';
 import { initBeginnerWizard } from './workspaces/beginner-wizard.js';
 
 globalThis.__telaState = state;

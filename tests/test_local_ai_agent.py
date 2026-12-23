@@ -587,6 +587,90 @@ class LocalAiAgentTests(unittest.TestCase):
         self.assertEqual(len(f_args), 3)
         self.assertIn("ALL 3 image files", oc_seen["argv"][-1])
 
+    def test_doubao_and_workbuddy_discovery_and_chat_adapters(self):
+        # 1. needs_cli + install_hint when desktop hints exist without CLI
+        with patch.object(la, "_find_cli_binary", return_value=""), \
+             patch.object(la, "_has_desktop_hint", return_value=True), \
+             patch.object(studio_app.requests, "get", side_effect=ConnectionError("refused")):
+            res_hint = la.discover_local_ai_agents(force=True)
+        by_id = {a["id"]: a for a in res_hint["agents"]}
+        self.assertEqual(by_id["workbuddy"]["status"], "needs_cli")
+        self.assertIn("@tencent-ai/codebuddy-code", by_id["workbuddy"]["install_hint"])
+        self.assertEqual(by_id["doubao"]["status"], "needs_cli")
+        self.assertIn("@bytedance/doubao-cli", by_id["doubao"]["install_hint"])
+
+        # 2. ready discovery for doubao and workbuddy via cbc alias
+        def fake_which(name, extra=()):
+            if name == "cbc":
+                return r"C:\fake\cbc.cmd"
+            if name == "doubao":
+                return r"C:\fake\doubao.cmd"
+            return ""
+
+        def fake_ver(argv, **kwargs):
+            return SimpleNamespace(returncode=0, stdout="1.4.2\n", stderr="")
+
+        with patch.object(la, "_find_cli_binary", side_effect=fake_which), \
+             patch.object(la, "_has_desktop_hint", return_value=False), \
+             patch.object(studio_app.subprocess, "run", side_effect=fake_ver), \
+             patch.object(studio_app.requests, "get", side_effect=ConnectionError("refused")):
+            res_ok = la.discover_local_ai_agents(force=True)
+        ok_by_id = {a["id"]: a for a in res_ok["agents"]}
+        self.assertTrue(ok_by_id["workbuddy"]["available"])
+        self.assertEqual(ok_by_id["workbuddy"]["path"], r"C:\fake\cbc.cmd")
+        self.assertTrue(ok_by_id["doubao"]["available"])
+        self.assertEqual(ok_by_id["doubao"]["version"], "v1.4.2")
+
+        # 3. doubao short text chat
+        db_agent = {"id": "doubao", "name": "豆包 (Doubao)", "kind": "cli", "path": r"C:\fake\doubao.cmd", "available": True, "models": [], "default_model": ""}
+        seen_short: dict = {}
+
+        def fake_db_short(argv, **kwargs):
+            seen_short["argv"] = list(argv)
+            return SimpleNamespace(returncode=0, stdout="DOUBAO OK\n", stderr="")
+
+        with patch.object(la, "resolve_local_ai_agent", return_value=db_agent), \
+             patch.object(studio_app.subprocess, "run", side_effect=fake_db_short):
+            reply, _ = la.run_local_agent_chat(
+                {"llm_provider": "local_agent", "llm_local_agent": "doubao", "llm_local_agent_model": "doubao-pro"},
+                messages=[{"role": "user", "content": "Say OK"}],
+            )
+        self.assertEqual(reply, "DOUBAO OK")
+        self.assertEqual(seen_short["argv"][1], "-p")
+        self.assertEqual(seen_short["argv"][2], "Say OK")
+        self.assertIn("--model", seen_short["argv"])
+        self.assertIn("doubao-pro", seen_short["argv"])
+
+        # 4. doubao multi-image / long prompt writes prompt.txt + img_1.png + img_2.png
+        seen_multi: dict = {}
+
+        def fake_db_multi(argv, **kwargs):
+            cwd = Path(kwargs["cwd"])
+            seen_multi["argv"] = list(argv)
+            seen_multi["prompt_txt"] = (cwd / "prompt.txt").read_text(encoding="utf-8")
+            seen_multi["img1"] = (cwd / "img_1.png").is_file()
+            seen_multi["img2"] = (cwd / "img_2.png").is_file()
+            return SimpleNamespace(returncode=0, stdout='{"result": "DOUBAO MULTI OK"}', stderr="")
+
+        multi_msgs = [
+            {"role": "user", "content": [
+                {"type": "text", "text": "Compare both images"},
+                {"type": "image_url", "image_url": {"url": _TINY_PNG_URI}},
+                {"type": "image_url", "image_url": {"url": _TINY_PNG_URI}},
+            ]}
+        ]
+        with patch.object(la, "resolve_local_ai_agent", return_value=db_agent), \
+             patch.object(studio_app.subprocess, "run", side_effect=fake_db_multi):
+            reply_m, _ = la.run_local_agent_chat(
+                {"llm_provider": "local_agent", "llm_local_agent": "doubao"},
+                messages=multi_msgs,
+            )
+        self.assertEqual(reply_m, "DOUBAO MULTI OK")
+        self.assertTrue(seen_multi["img1"] and seen_multi["img2"])
+        self.assertIn("ALL 2 image files", seen_multi["prompt_txt"])
+        self.assertIn("img_1.png", seen_multi["argv"][2])
+        self.assertIn("img_2.png", seen_multi["argv"][2])
+
 
 if __name__ == "__main__":
     unittest.main()

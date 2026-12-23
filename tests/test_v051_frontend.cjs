@@ -221,7 +221,7 @@ function createFrontendEnv() {
 test('Deliverable 1: compat polyfills, 8s boot watchdog & resilient openModal', async () => {
   const html = read('studio/static/index.html');
   const compatIdx = html.indexOf('<script data-compat-init>');
-  const i18nIdx = html.indexOf('<script src="/static/i18n.js?v=0.5.8">');
+  const i18nIdx = html.indexOf('<script src="/static/i18n.js?v=0.5.8.1">');
   assert.ok(compatIdx > 0 && compatIdx < i18nIdx, 'compat script must load before i18n.js');
 
   const compatCode = html.match(/<script data-compat-init>([\s\S]*?)<\/script>/)[1];
@@ -472,7 +472,7 @@ test('Deliverable 6: swap <Picture 2..7> roles, sceneNote, payload, AI watch/pol
 
 test('v0.5.4 anti-resale notice, non-dismissible integrity alarm, 403 intercept & v0.5.22 controls', async () => {
   const html = read('studio/static/index.html');
-  assert.ok(html.includes('<title>Tela Studio v0.5.8</title>'));
+  assert.ok(html.includes('<title>Tela Studio v0.5.8.1</title>'));
   assert.ok(html.includes('id="topOfficialBadge"'));
   assert.ok(html.includes('id="officialNoticeModal"'));
   assert.ok(html.includes('id="integrityAlarmModal"'));
@@ -491,7 +491,7 @@ test('v0.5.4 anti-resale notice, non-dismissible integrity alarm, 403 intercept 
   assert.ok(html.includes('⭐ 点亮 Star'));
   assert.ok(html.includes('✓ 校验通过'));
   assert.ok(html.includes('id="officialAuthorAvatar"'));
-  assert.ok(html.includes('/static/assets/author_avatar.png?v=0.5.8'));
+  assert.ok(html.includes('/static/assets/author_avatar.png?v=0.5.8.1'));
   assert.ok(html.includes('https://space.bilibili.com/89585027'));
   assert.ok(html.includes('https://xhslink.com/o/1JMscTuyXQg'));
   assert.ok(html.includes('https://github.com/panxxpan/Tela-H3-Studio'));
@@ -1506,7 +1506,7 @@ test('UI audit: flex-shrink scroll hardening, CSS tokens, 30-LoRA ss-align-top f
 test('v0.5.6 UI: Storyboard global audio reference (<Audio 1>) & Infinite Canvas resumeRunningNodes recovery', async () => {
   const html = read('studio/static/index.html');
   assert.ok(html.includes("pickFile('shotsGlobalAudio')"));
-  assert.ok(html.includes('v0.5.8'));
+  assert.ok(html.includes('v0.5.8.1'));
   assert.ok(html.includes('v0.5.26'));
 
   const env = createFrontendEnv();
@@ -1755,6 +1755,50 @@ test('v0.5.8 UI: single-shot preserves sh.ref & global refs, Save As calls nativ
   ctx.Image = class { set src(v) { this._src = v; } };
   ctx.openImgMaskEditor();
   assert.ok(doc.getElementById('imgMaskEditorModal').classList.contains('open'));
+});
+
+test('v0.5.8 hotfix: main.js imports preset-workshop-io.js and universal importer opens & parses dual-pass v2 preset', async () => {
+  const mainSrc = read('studio/static/js/main.js');
+  assert.match(mainSrc, /import\s+['"]\.\/workspaces\/preset-workshop-io\.js['"]/, 'main.js must import preset-workshop-io.js so browser evaluates import/export/apply handlers');
+
+  const { ctx, doc } = createFrontendEnv();
+  const modal = doc.getElementById('pwImportModal');
+  const ta = doc.getElementById('pwImportJsonText');
+  const pv = doc.getElementById('pwImportPreviewBox');
+  const btn = doc.getElementById('pwBtnCommitImport');
+  modal.classList.add('hidden');
+  ta.value = '{"stale":true}';
+  pv.innerHTML = 'stale';
+  btn.disabled = false;
+
+  ctx.pwOpenUniversalImporter('video');
+  assert.ok(!modal.classList.contains('hidden'), 'pwImportModal must open when pwOpenUniversalImporter runs');
+  assert.equal(ta.value, '');
+  assert.equal(pv.innerHTML, '');
+  assert.equal(btn.disabled, true);
+
+  ta.value = JSON.stringify({
+    name: 'Test Dual-Pass Import',
+    schema_version: 2,
+    target_task: 'video',
+    slots: {
+      base: { target_task: 'video', submode: 'standard', mp: '0.98', aspect: '16:9', seconds: 5 },
+      sampling: { preset: 'custom', sampler: 'er_sde', steps: 0, knots: '1.0,0.95,0.9,0.5,0.0', spark_mode: 'on' },
+      dual_pass: { enabled: true, split_step: 2, pass2_sampler: 'lcm', pass2_spark_mode: 'off', pass2_lora: 'none', pass2_lora_strength: 1.0, pass2_extra_loras: [] },
+    },
+    params: {
+      video_submode: 'standard',
+      sampler: 'er_sde',
+      knots: '1.0,0.95,0.9,0.5,0.0',
+      dual_pass_enabled: true,
+      dual_pass_split_step: 2,
+      dual_pass_sampler: 'lcm',
+    },
+  });
+  await ctx.pwParseImportTextarea();
+  assert.equal(btn.disabled, false, 'commit button must enable after parsing valid v2 preset');
+  assert.ok(pv.innerHTML.includes('Test Dual-Pass Import'));
+  assert.ok(pv.innerHTML.includes('同分辨率双采'));
 });
 
 

@@ -25,6 +25,7 @@ _DISCOVERY_PRIORITY: tuple[str, ...] = (
     "antigravity",
     "zcode",
     "workbuddy",
+    "doubao",
     "dsh",
     "gemini",
     "qwen",
@@ -79,17 +80,48 @@ _CLI_SPECS: dict[str, dict[str, Any]] = {
     "workbuddy": {
         "name": "WorkBuddy / CodeBuddy",
         "kind": "cli",
-        "cmds": ("codebuddy", "workbuddy"),
+        "cmds": ("workbuddy", "codebuddy", "cbc"),
         "extra_paths": (
-            "{APPDATA}/npm/codebuddy.cmd",
+            "{LOCALAPPDATA}/workbuddy/bin/workbuddy.exe",
+            "{LOCALAPPDATA}/codebuddy/bin/codebuddy.exe",
+            "{HOME}/.local/bin/workbuddy.exe",
+            "{HOME}/.local/bin/codebuddy.exe",
+            "{HOME}/.workbuddy/bin/workbuddy.exe",
+            "{HOME}/.codebuddy/bin/codebuddy.exe",
             "{APPDATA}/npm/workbuddy.cmd",
+            "{APPDATA}/npm/codebuddy.cmd",
         ),
         "desktop_hints": (
             "{LOCALAPPDATA}/Programs/WorkBuddy/WorkBuddy.exe",
+            "{LOCALAPPDATA}/Programs/CodeBuddy/CodeBuddy.exe",
+            "{HOME}/.workbuddy",
             "{HOME}/.workbuddy/models.json",
+            "{HOME}/.codebuddy",
         ),
         "models": [],
         "supports_vision": True,
+        "install_hint": "npm i -g @tencent-ai/codebuddy-code",
+    },
+    "doubao": {
+        "name": "豆包 (Doubao)",
+        "kind": "cli",
+        "cmds": ("doubao",),
+        "extra_paths": (
+            "{APPDATA}/npm/doubao.cmd",
+            "{LOCALAPPDATA}/doubao/bin/doubao.exe",
+            "{HOME}/.local/bin/doubao.exe",
+            "{HOME}/.doubao/bin/doubao.exe",
+        ),
+        "desktop_hints": (
+            "{HOME}/Doubao",
+            "{HOME}/.doubao",
+            "{LOCALAPPDATA}/Programs/Doubao/Doubao.exe",
+            "{LOCALAPPDATA}/Doubao/Doubao.exe",
+            "{LOCALAPPDATA}/Bytedance/Doubao/Doubao.exe",
+        ),
+        "models": [],
+        "supports_vision": True,
+        "install_hint": "npm i -g @bytedance/doubao-cli",
     },
     "dsh": {
         "name": "DeepSeek Harness",
@@ -350,6 +382,7 @@ def _probe_cli_agent(agent_id: str) -> dict[str, Any]:
         "models": list(spec["models"]),
         "default_model": "",
         "supports_vision": bool(spec["supports_vision"]),
+        "install_hint": str(spec.get("install_hint") or ""),
         "error": "",
     }
     exe = ""
@@ -417,6 +450,7 @@ def _probe_http_agent(agent_id: str) -> dict[str, Any]:
         "models": [],
         "default_model": "",
         "supports_vision": bool(spec["supports_vision"]),
+        "install_hint": str(spec.get("install_hint") or ""),
         "error": "",
     }
     req_mod = app_attr("requests", requests)
@@ -878,7 +912,7 @@ def run_local_agent_chat(
         wanted = normalize_local_agent_id(cfg.get("llm_local_agent"))
         if wanted != "auto":
             raise HTTPException(status_code=400, detail=f"未检测到可用的本地 Agent（{wanted}），请在设置中点击扫描或切换为自动优选。")
-        raise HTTPException(status_code=400, detail="未检测到可用的本地 AI Agent，请先安装或启动 Antigravity / ZCode / Ollama 等工具，或切换为手动 API 接口。")
+        raise HTTPException(status_code=400, detail="未检测到可用的本地 AI Agent，请先安装或启动 Antigravity / 豆包 / WorkBuddy / ZCode / Ollama 等工具，或切换为手动 API 接口。")
 
     model_override = str(cfg.get("llm_local_agent_model") or "").strip()
     display_label = f"{agent['name']} ({model_override})" if model_override else agent["name"]
@@ -975,6 +1009,34 @@ def run_local_agent_chat(
             proc = _run_cli_subprocess(_cli_argv(exe, args), cwd=td, stdin_text="" if use_arg else full_prompt, timeout=timeout, agent_name=name)
             _raise_cli_err(proc, name)
             reply = (proc.stdout or "").strip()
+        elif aid == "doubao":
+            img_paths = _write_temp_images(tmpdir, images)
+            if img_paths or len(prompt_text) > 3500 or "\n" in prompt_text:
+                pfile = tmpdir / "prompt.txt"
+                body = (f"{_format_image_manifest(img_paths, use_abs=True)}\n\n" if img_paths else "") + prompt_text
+                pfile.write_text(body, encoding="utf-8")
+                if img_paths:
+                    img_names = ", ".join(p.name for p in img_paths)
+                    instr = (
+                        f"Read prompt.txt in the current workspace directory and inspect ALL {len(img_paths)} image files listed in prompt.txt ({img_names}) in order — do not skip any image. "
+                        "Follow every instruction strictly and output ONLY the final requested result with no extra commentary."
+                    )
+                else:
+                    instr = (
+                        "Read prompt.txt in the current workspace directory. "
+                        "Follow every instruction strictly and output ONLY the final requested result with no extra commentary."
+                    )
+                args = ["-p", instr]
+            else:
+                args = ["-p", prompt_text]
+            if model_override:
+                args += ["--model", model_override]
+            proc = _run_cli_subprocess(_cli_argv(exe, args), cwd=td, stdin_text="", timeout=timeout, agent_name=name)
+            _raise_cli_err(proc, name)
+            try:
+                reply = _parse_generic_json_output(proc.stdout)
+            except RuntimeError as exc:
+                raise HTTPException(status_code=502, detail=f"本地 Agent {name} 返回错误：{exc}") from exc
         elif aid == "dsh":
             img_paths = _write_temp_images(tmpdir, images)
             if len(prompt_text) > 3500 or "\n" in prompt_text or img_paths:

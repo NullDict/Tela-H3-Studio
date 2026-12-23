@@ -51,7 +51,7 @@ function _pqSetVal(id, v) {
 export async function loadStatus() {
   try {
     appStatus = await callApiJson('/api/status');
-    document.getElementById('verTag').textContent = 'v' + (appStatus.version || '0.5.8');
+    document.getElementById('verTag').textContent = 'v' + (appStatus.version || '0.5.8.1');
     const wasBooted = !!window._booted;
     const savedUiMode = appStatus.config?.user_ui_mode;
     if (savedUiMode && !wasBooted) mode = savedUiMode === 'pro' ? 'pro' : 'beginner';

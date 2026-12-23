@@ -27,8 +27,8 @@ from studio.services import generation_runner, model_env_ops
 
 class V058UpdatesTests(unittest.TestCase):
     def test_best_tela_version_and_0526_capabilities(self) -> None:
-        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.8")
-        self.assertEqual(core_context.STUDIO_VERSION, "0.5.8")
+        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.8.1")
+        self.assertEqual(core_context.STUDIO_VERSION, "0.5.8.1")
         self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.26")
         self.assertEqual(core_context.BEST_TELA_VERSION, "0.5.26")
         caps_24 = hardware_doctor.compute_tela_capabilities("0.5.24", probe_cli=False)
@@ -245,6 +245,20 @@ class V058UpdatesTests(unittest.TestCase):
             self.assertIn("--shots", plan["cmd"])
             self.assertIn("--ref", plan["cmd"])
             self.assertIn("@storyboard.json", plan["cmd"])
+
+    def test_four_segment_hotfix_semver_and_backup_regex(self) -> None:
+        from studio import canvas_patch_updater, updater
+
+        self.assertEqual(updater.parse_semver("0.5.8"), (0, 5, 8))
+        self.assertEqual(updater.parse_semver("0.5.8.0"), (0, 5, 8))
+        self.assertEqual(updater.parse_semver("0.5.8.1"), (0, 5, 8, 1))
+        self.assertEqual(updater.compare_versions("0.5.8", "0.5.8.1"), -1)
+        self.assertEqual(updater.compare_versions("0.5.8.1", "0.5.9"), -1)
+        self.assertEqual(updater.compare_versions("0.5.8.1", "0.5.8.1"), 0)
+        self.assertEqual(canvas_patch_updater._parse_semver("0.5.8.1"), (0, 5, 8, 1))
+        m = updater.BACKUP_NAME_RE.match("backup_v0.5.8.1_20261223_110000.zip")
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(1), "0.5.8.1")
 
 
 if __name__ == "__main__":

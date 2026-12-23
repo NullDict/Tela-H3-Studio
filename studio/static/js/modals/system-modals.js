@@ -963,9 +963,9 @@ function _renderLocalAiAgents() {
   const notes = [
     unauth.length ? `未登录账号：${unauth.map(x => x.name).join('、')}` : '',
     broken.length ? `异常已跳过：${broken.map(b => b.name).join('、')}` : '',
-    noCli.length ? `未装命令行：${noCli.map(x => x.name).join('、')}` : '',
+    noCli.length ? `未装命令行：${noCli.map(x => x.install_hint ? `${x.name} (${x.install_hint})` : x.name).join('、')}` : '',
   ].filter(Boolean);
-  const foot = `<div class="la-foot">支持自动识别：Antigravity / ZCode / WorkBuddy / DeepSeek Harness / Gemini / Qwen / Ollama / LM Studio / Claude / Codex${notes.length ? ' · ' + esc(notes.join(' · ')) : ''}</div>`;
+  const foot = `<div class="la-foot">支持自动识别：Antigravity / ZCode / WorkBuddy / 豆包 / DeepSeek Harness / Gemini / Qwen / Ollama / LM Studio / Claude / Codex${notes.length ? ' · ' + esc(notes.join(' · ')) : ''}</div>`;
   host.innerHTML = ready.length ? (cards.join('') + foot) : (cards[0] + `<div class="la-empty">暂未检测到可用本地 Agent，可点击“扫描本机 Agent”或切回手动 API 接口。</div>` + foot);
 }
 

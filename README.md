@@ -1,7 +1,7 @@
-# Tela Studio v0.5.8
+# Tela Studio v0.5.8.1
 
 [![Language: English | 简体中文 | 繁體中文](https://img.shields.io/badge/Language-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blue)](#language-support--多语言支持)
-[![Release: v0.5.8](https://img.shields.io/badge/Release-v0.5.8-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
+[![Release: v0.5.8.1](https://img.shields.io/badge/Release-v0.5.8.1-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
 [![Engine: tela v0.5.26 / main](https://img.shields.io/badge/Best%20Engine-tela%20v0.5.26%20%2F%20main-10B981)](https://github.com/sfumato-ai/tela/releases)
 
 **English** | [简体中文](./README.zh-CN.md) | [Changelog](./CHANGELOG.md)
@@ -23,7 +23,12 @@ Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://g
 - Switching languages affects presentation only — model identifiers, user prompts, CLI flags, and generation payloads stay 100% identical.
 - See the [localization guide](./docs/I18N.md) for the i18n architecture, `tools/audit_i18n.py` maintenance workflow, and adding new languages.
 
-## What's New in v0.5.8
+## What's New in v0.5.8.1
+
+- **Preset Center Import / Export / Apply Hotfix**: Added the missing static ESM import for `preset-workshop-io.js` in `studio/static/js/main.js`, restoring all 18 Preset Center IO/apply actions in real browsers, and added a permanent ESM reachability check.
+- **Local AI Agents — Doubao & WorkBuddy Upgrade**: Added **Doubao (`doubao` CLI)** auto-discovery and multi-image/long-prompt adapter, expanded **WorkBuddy / CodeBuddy** (`workbuddy` / `codebuddy` / `cbc`) and `~/.codebuddy` / `~/Doubao` desktop hints with `install_hint` guidance, and added 4-segment hotfix semver support to the updaters.
+
+### Earlier in v0.5.8
 
 - **Native Video Outpaint (ReFrame) & Local Erase/Replace Rescue**:
   - Added a Clean-Room **ReFrame** workspace supporting multi-aspect outpainting (16:9 / 9:16 / 1:1 / 21:9, etc.), free offsets, local mask erase/replace rescue, automatic 32px alignment, and on-demand `H3-ReFrame` LoRA downloads via ModelScope / HuggingFace.
@@ -138,7 +143,7 @@ Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://g
 
 ## Installation
 
-1. Download the single unified Windows + Linux archive `Tela-H3-Studio-v0.5.8.zip` from [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) (or click **Code → Download ZIP**) and extract it.
+1. Download the single unified Windows + Linux archive `Tela-H3-Studio-v0.5.8.1.zip` from [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) (or click **Code → Download ZIP**) and extract it.
 2. Copy `studio/`, `run_tela.py`, `启动Tela创作中台.bat`, and `启动Tela创作中台.sh` into your extracted `tela` folder alongside `bin`:
 
    ```text

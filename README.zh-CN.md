@@ -1,7 +1,7 @@
-# Tela Studio v0.5.8
+# Tela Studio v0.5.8.1
 
 [![多语言支持 / Language Support: English · 简体中文 · 繁體中文](https://img.shields.io/badge/Language-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blue)](#多语言支持--language-support)
-[![Release: v0.5.8](https://img.shields.io/badge/Release-v0.5.8-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
+[![Release: v0.5.8.1](https://img.shields.io/badge/Release-v0.5.8.1-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
 [![最佳兼容引擎: tela v0.5.26 / main](https://img.shields.io/badge/Best%20Engine-tela%20v0.5.26%20%2F%20main-10B981)](https://github.com/sfumato-ai/tela/releases)
 
 [English](./README.md) | **简体中文** | [完整更新日志](./CHANGELOG.zh-CN.md)
@@ -23,7 +23,12 @@ Tela Studio 的**新手模式**和**专业模式**均支持简体中文、繁體
 - 语言切换仅影响界面显示，模型标识、用户提示词、CLI 参数和推理载荷保持完全一致。
 - 了解本地化架构、上游更新后的翻译审计流程及添加新语言的方法，请参阅[本地化文档](./docs/I18N.md)。
 
-## 最新更新（v0.5.8）
+## 最新更新（v0.5.8.1）
+
+- **配置中心导入/导出/使用热修**：修复拆分 `preset-workshop-io.js` 后漏在 `main.js` 静态导入导致点击「📥 导入配置 / 📤 导出 / ▶ 使用」无响应的问题，并新增全模块 ESM 可达性门禁。
+- **本地 AI Agent 新增豆包 & 增强 WorkBuddy**：新增 **豆包（`doubao` CLI）** 自动探测与多图/长文本适配，扩展 **WorkBuddy / CodeBuddy**（`workbuddy` / `codebuddy` / `cbc`）与 `~/.codebuddy`、`~/Doubao` 桌面端检测及命令行安装提示；同时支持四段式热修版本号自更新解析。
+
+### v0.5.8 更新要点
 
 - **原生视频扩画（ReFrame）与局部擦除/替换救场**：
   - 新增 Clean-Room「视频扩画」工作区（16:9 / 9:16 / 1:1 / 21:9 等画幅外扩、自由偏移、局部涂抹擦除/替换救场、自动 32px 对齐，支持 ModelScope / HuggingFace 按需拉取 `H3-ReFrame` LoRA）。
@@ -252,7 +257,7 @@ Tela Studio 的**新手模式**和**专业模式**均支持简体中文、繁體
 
 ## 安装
 
-1. 前往 [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) 下载 Windows + Linux 统一发布包 `Tela-H3-Studio-v0.5.8.zip`（或点 Code → Download ZIP）并解压。
+1. 前往 [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) 下载 Windows + Linux 统一发布包 `Tela-H3-Studio-v0.5.8.1.zip`（或点 Code → Download ZIP）并解压。
 2. 把 `studio/` 文件夹、`run_tela.py`、`启动Tela创作中台.bat` 和 `启动Tela创作中台.sh` 放进 `tela` 解压目录，与 `bin` 同级：
 
    ```text
