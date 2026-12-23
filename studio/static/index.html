@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
 <link rel="alternate icon" href="/favicon.ico" />
-<title>Tela Studio v0.5.8.1</title>
+<title>Tela Studio v0.5.8</title>
 <script data-theme-init>
 (() => {
   try {
@@ -15,11 +15,11 @@
   } catch {}
 })();
 </script>
-<link rel="stylesheet" href="/static/css/base-layout.css?v=0.5.8.1" />
-<link rel="stylesheet" href="/static/css/components.css?v=0.5.8.1" />
-<link rel="stylesheet" href="/static/css/modals-workspaces.css?v=0.5.8.1" />
-<link rel="stylesheet" href="/static/css/preset-workshop.css?v=0.5.8.1" />
-<link rel="stylesheet" href="/static/i18n.css?v=0.5.8.1" />
+<link rel="stylesheet" href="/static/css/base-layout.css?v=0.5.8" />
+<link rel="stylesheet" href="/static/css/components.css?v=0.5.8" />
+<link rel="stylesheet" href="/static/css/modals-workspaces.css?v=0.5.8" />
+<link rel="stylesheet" href="/static/css/preset-workshop.css?v=0.5.8" />
+<link rel="stylesheet" href="/static/i18n.css?v=0.5.8" />
 <script data-compat-init>
 (() => {
   if (typeof Object.hasOwn !== 'function') {
@@ -73,7 +73,7 @@
   }
 })();
 </script>
-<script src="/static/i18n.js?v=0.5.8.1"></script>
+<script src="/static/i18n.js?v=0.5.8"></script>
 </head>
 <body>
 
@@ -81,9 +81,9 @@
 <header class="topbar">
   <div class="top-l">
     <div class="logo">T</div>
-    <span class="brand">Tela Studio <button type="button" class="ver-tag mono" id="verTag" title="检查版本更新与最佳兼容 Tela 引擎" onclick="openModal('updateModal')">v0.5.8.1</button></span>
+    <span class="brand">Tela Studio <button type="button" class="ver-tag mono" id="verTag" title="检查版本更新与最佳兼容 Tela 引擎" onclick="openModal('updateModal')">v0.5.8</button></span>
     <button type="button" class="upd-pill hidden" id="topUpdPill" title="查看新版本更新详情" onclick="openModal('updateModal')"></button>
-    <button type="button" class="ver-tag official-pill" id="topOfficialBadge" title="查看原作者正版免费声明与防倒卖退款说明" onclick="openOfficialNoticeModal()"><img src="/static/assets/author_avatar.png?v=0.5.8.1" alt="" class="official-pill-avatar" id="topOfficialAvatar" /><span id="topOfficialBadgeText">免费正版 · panxxpan</span></button>
+    <button type="button" class="ver-tag official-pill" id="topOfficialBadge" title="查看原作者正版免费声明与防倒卖退款说明" onclick="openOfficialNoticeModal()"><img src="/static/assets/author_avatar.png?v=0.5.8" alt="" class="official-pill-avatar" id="topOfficialAvatar" /><span id="topOfficialBadgeText">免费正版 · panxxpan</span></button>
     <div class="language-switch" role="group" aria-label="Language / 语言" data-i18n-skip>
       <button type="button" data-language="zh-CN" lang="zh-CN" title="简体中文" aria-pressed="true" onclick="I18n.setLanguage('zh-CN')">简体</button>
       <span aria-hidden="true">|</span>
@@ -3670,14 +3670,14 @@
       <!-- Tab 5: About Tela Studio -->
       <div class="cfg-pane hidden" id="cfgPane-about">
         <div class="official-profile-card">
-          <img src="/static/assets/author_avatar.png?v=0.5.8.1" alt="Shawll (panxxpan)" class="official-avatar" id="aboutAuthorAvatar" data-i18n-skip />
+          <img src="/static/assets/author_avatar.png?v=0.5.8" alt="Shawll (panxxpan)" class="official-avatar" id="aboutAuthorAvatar" data-i18n-skip />
           <div class="official-profile-main">
             <div class="official-profile-head">
               <strong class="mono official-author-name" id="aboutAuthorName" data-i18n-skip>Shawll (panxxpan)</strong>
               <span class="badge b-blue">原作者 · 永久免费开源</span>
             </div>
             <div class="about-ver-row">
-              <span class="mono sub" id="aboutVerLine" data-i18n-skip>Tela Studio v0.5.8.1 · Best Engine: tela v0.5.26</span>
+              <span class="mono sub" id="aboutVerLine" data-i18n-skip>Tela Studio v0.5.8 · Best Engine: tela v0.5.26</span>
               <span class="badge b-green" id="aboutIntegrityBadge">✓ 校验通过</span>
             </div>
             <div class="official-social-links">
@@ -3846,7 +3846,7 @@
           <button type="button" class="btn btn-sm" id="btnCheckUpdate" onclick="checkStudioUpdate(true)">立即检查</button>
         </div>
         <div class="upd-ver-row">
-          <span>当前版本 <code class="mono" id="updCurVer" data-i18n-skip>v0.5.8.1</code></span>
+          <span>当前版本 <code class="mono" id="updCurVer" data-i18n-skip>v0.5.8</code></span>
           <span>最新版本 <code class="mono" id="updLatVer" data-i18n-skip>--</code></span>
           <span class="sub mono" id="updCheckTime"></span>
         </div>
@@ -4170,7 +4170,7 @@
     </div>
     <div class="modal-b" style="gap:12px;">
       <div class="official-profile-card">
-        <img src="/static/assets/author_avatar.png?v=0.5.8.1" alt="Shawll (panxxpan)" class="official-avatar" id="officialAuthorAvatar" data-i18n-skip />
+        <img src="/static/assets/author_avatar.png?v=0.5.8" alt="Shawll (panxxpan)" class="official-avatar" id="officialAuthorAvatar" data-i18n-skip />
         <div class="official-profile-main">
           <div class="official-profile-head">
             <strong class="mono official-author-name" id="officialAuthorName" data-i18n-skip>Shawll (panxxpan)</strong>
@@ -4239,7 +4239,7 @@
 
       <div class="alarm-refund-card">
         <div class="alarm-author-row">
-          <img src="/static/assets/author_avatar.png?v=0.5.8.1" alt="Shawll (panxxpan)" class="alarm-avatar" id="alarmAuthorAvatar" data-i18n-skip />
+          <img src="/static/assets/author_avatar.png?v=0.5.8" alt="Shawll (panxxpan)" class="alarm-avatar" id="alarmAuthorAvatar" data-i18n-skip />
           <div class="alarm-author-meta">
             <div>本软件 Tela Studio 由原作者 <strong class="mono" data-i18n-skip>Shawll (panxxpan)</strong> 永久免费开源发布</div>
             <div class="official-social-links">
@@ -4367,6 +4367,6 @@
   }
 }
 </script>
-<script type="module" src="/static/js/main.js?v=0.5.8.1"></script>
+<script type="module" src="/static/js/main.js?v=0.5.8"></script>
 </body>
 </html>

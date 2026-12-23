@@ -1,7 +1,7 @@
-# Tela Studio v0.5.8.1
+# Tela Studio v0.5.8
 
 [![多语言支持 / Language Support: English · 简体中文 · 繁體中文](https://img.shields.io/badge/Language-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blue)](#多语言支持--language-support)
-[![Release: v0.5.8.1](https://img.shields.io/badge/Release-v0.5.8.1-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
+[![Release: v0.5.8](https://img.shields.io/badge/Release-v0.5.8-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
 [![最佳兼容引擎: tela v0.5.26 / main](https://img.shields.io/badge/Best%20Engine-tela%20v0.5.26%20%2F%20main-10B981)](https://github.com/sfumato-ai/tela/releases)
 
 [English](./README.md) | **简体中文** | [完整更新日志](./CHANGELOG.zh-CN.md)
@@ -23,25 +23,20 @@ Tela Studio 的**新手模式**和**专业模式**均支持简体中文、繁體
 - 语言切换仅影响界面显示，模型标识、用户提示词、CLI 参数和推理载荷保持完全一致。
 - 了解本地化架构、上游更新后的翻译审计流程及添加新语言的方法，请参阅[本地化文档](./docs/I18N.md)。
 
-## 最新更新（v0.5.8.1）
-
-- **配置中心导入/导出/使用热修**：修复拆分 `preset-workshop-io.js` 后漏在 `main.js` 静态导入导致点击「📥 导入配置 / 📤 导出 / ▶ 使用」无响应的问题，并新增全模块 ESM 可达性门禁。
-- **本地 AI Agent 新增豆包 & 增强 WorkBuddy**：新增 **豆包（`doubao` CLI）** 自动探测与多图/长文本适配，扩展 **WorkBuddy / CodeBuddy**（`workbuddy` / `codebuddy` / `cbc`）与 `~/.codebuddy`、`~/Doubao` 桌面端检测及命令行安装提示；同时支持四段式热修版本号自更新解析。
-
-### v0.5.8 更新要点
+## 最新更新（v0.5.8）
 
 - **原生视频扩画（ReFrame）与局部擦除/替换救场**：
   - 新增 Clean-Room「视频扩画」工作区（16:9 / 9:16 / 1:1 / 21:9 等画幅外扩、自由偏移、局部涂抹擦除/替换救场、自动 32px 对齐，支持 ModelScope / HuggingFace 按需拉取 `H3-ReFrame` LoRA）。
 - **同分辨率双阶段无缝接力（Dual-Pass Handoff）与预设工坊增强**：
   - 一采按 `--stop-after-step` 提前交棒，二采通过 `--canvas` + `--resume-step` 同分辨率原生接力精修，预设工坊同步补齐 ReFrame 挂载与导出/导入增强。
-- **多参考图 AI 扩写全链路修复**：
-  - 修复 AI 扩写只读参考图 1 的问题，完整打通本地 8 款 AI Agent、OpenAI 兼容 API 与无限画布，支持全部参考图与首/尾帧多图协同扩写。
+- **多参考图 AI 扩写全链路修复 & 新增豆包 / 增强 WorkBuddy 本地 AI Agent**：
+  - 修复 AI 扩写只读参考图 1 的问题，完整打通本地 AI Agent、OpenAI 兼容 API 与无限画布；新增 **豆包（`doubao` CLI）** 并扩展 **WorkBuddy / CodeBuddy**（`workbuddy` / `codebuddy` / `cbc`）及 `~/.codebuddy` / `~/Doubao` 桌面端检测与安装命令提示。
 - **适配 `sfumato-ai/tela v0.5.26` & 手动指定内核目录（`tela_bin_dir`）**：
   - `BEST_TELA_VERSION` 同步至 `0.5.26`；设置页新增手动指定本地 `tela` 内核目录（支持浏览与一键恢复内置 `bin/`，热重载不破坏内置 FFmpeg 探测）。
 - **原生「另存为」与「定位文件」全端统一**：
   - 舞台、新手灯箱与任务历史统一接入系统原生「另存为」（`/api/media/save-as`）与「定位文件」（`/api/media/reveal`），局域网 / 无头环境自动回落浏览器附件下载，并修复 `#` / 空格文件名 URL 编码截断。
 - **社区 Issue 集中修复与架构瘦身**：
-  - 修复故事板单镜渲染丢失 `sh.ref` / `shotsRefs` 并显示 `ref ×N`（[Issue #99](https://github.com/panxxpan/Tela-H3-Studio/issues/99)，感谢 [@LQRIDGE](https://github.com/LQRIDGE)）；`tela >= 0.5.26` 默认直通 RelayVSR 原生 `O(1)` 流式超分并新增分段/重叠帧控制（[Issue #97](https://github.com/panxxpan/Tela-H3-Studio/issues/97)，感谢 [@Ehustein](https://github.com/Ehustein)）；生图重绘新增可视化遮罩画笔编辑器（[Issue #60](https://github.com/panxxpan/Tela-H3-Studio/issues/60)，感谢 [@aije](https://github.com/aije)）；修正 4-bit 文本编码提示并新增主机物理内存 / Windows TDR 风险预警（[Issue #96](https://github.com/panxxpan/Tela-H3-Studio/issues/96)，感谢 [@gensou747](https://github.com/gensou747)）；顶栏新增 GTX 10 / Pascal `sm_61` 不兼容显眼横幅（[Issue #98](https://github.com/panxxpan/Tela-H3-Studio/issues/98)，感谢 [@Douglas198196](https://github.com/Douglas198196)）；拆分为 18 个严格 `<1800` 行前端模块并补全 `LICENSE.LGPL-2.1` 与 `THIRD_PARTY_NOTICES.txt`。
+  - 修复故事板单镜渲染丢失 `sh.ref` / `shotsRefs` 并显示 `ref ×N`（[Issue #99](https://github.com/panxxpan/Tela-H3-Studio/issues/99)，感谢 [@LQRIDGE](https://github.com/LQRIDGE)）；`tela >= 0.5.26` 默认直通 RelayVSR 原生 `O(1)` 流式超分并新增分段/重叠帧控制（[Issue #97](https://github.com/panxxpan/Tela-H3-Studio/issues/97)，感谢 [@Ehustein](https://github.com/Ehustein)）；生图重绘新增可视化遮罩画笔编辑器（[Issue #60](https://github.com/panxxpan/Tela-H3-Studio/issues/60)，感谢 [@aije](https://github.com/aije)）；修正 4-bit 文本编码提示并新增主机物理内存 / Windows TDR 风险预警（[Issue #96](https://github.com/panxxpan/Tela-H3-Studio/issues/96)，感谢 [@gensou747](https://github.com/gensou747)）；顶栏新增 GTX 10 / Pascal `sm_61` 不兼容显眼横幅（[Issue #98](https://github.com/panxxpan/Tela-H3-Studio/issues/98)，感谢 [@Douglas198196](https://github.com/Douglas198196)）；拆分为 18 个严格 `<1800` 行前端模块、修复 `main.js` 导入 `preset-workshop-io.js` 恢复配置中心导入/导出/使用、支持四段式热修版本号自更新，并补全 `LICENSE.LGPL-2.1` 与 `THIRD_PARTY_NOTICES.txt`。
 
 ### v0.5.7 更新要点
 
@@ -257,7 +252,7 @@ Tela Studio 的**新手模式**和**专业模式**均支持简体中文、繁體
 
 ## 安装
 
-1. 前往 [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) 下载 Windows + Linux 统一发布包 `Tela-H3-Studio-v0.5.8.1.zip`（或点 Code → Download ZIP）并解压。
+1. 前往 [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) 下载 Windows + Linux 统一发布包 `Tela-H3-Studio-v0.5.8.zip`（或点 Code → Download ZIP）并解压。
 2. 把 `studio/` 文件夹、`run_tela.py`、`启动Tela创作中台.bat` 和 `启动Tela创作中台.sh` 放进 `tela` 解压目录，与 `bin` 同级：
 
    ```text

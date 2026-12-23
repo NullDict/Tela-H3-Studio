@@ -6,17 +6,6 @@ All notable changes to **Tela Studio** are documented in this file.
 
 ---
 
-## v0.5.8.1 (2026-12-23)
-
-### Hotfix & Improvements
-- **Fixed Unresponsive Preset Center Import / Export / Apply in Browser**: Added the missing static ESM import for `preset-workshop-io.js` in `studio/static/js/main.js`, restoring all 18 Preset Center IO/apply actions (including Pro preset bars), and added a permanent browser-reachability assertion from `js/main.js` in `tests/test_refactor_arch.py`.
-- **Local AI Agents — Added Doubao (`doubao` CLI) & Expanded WorkBuddy / CodeBuddy**:
-  - Added auto-discovery and short/long/multi-image `prompt.txt` chat adapter for **Doubao (`doubao` CLI)**, including `~/Doubao` / `Bytedance/Doubao` desktop hints.
-  - Expanded **WorkBuddy / CodeBuddy** discovery to `workbuddy` / `codebuddy` / `cbc`, additional install paths, and `~/.codebuddy` / `~/.workbuddy` desktop hints, surfacing `install_hint` commands when CLI tools are missing.
-- **4-Segment Hotfix Version Support**: Updated `parse_semver` and `BACKUP_NAME_RE` in `studio/updater.py` and `studio/canvas_patch_updater.py` to support 4-segment hotfix versions such as `0.5.8.1`.
-
----
-
 ## v0.5.8 (2026-12-23)
 
 ### Native Video Outpaint (ReFrame), Dual-Pass Handoff & Preset Workshop
@@ -26,8 +15,9 @@ All notable changes to **Tela Studio** are documented in this file.
   - Added native same-resolution handoff from Pass 1 (`--stop-after-step`) into Pass 2 (`--canvas` + `--resume-step`), and wired ReFrame hooks & preset import/export enhancements into Preset Workshop.
 
 ### Multi-Image AI Prompt Expansion Fix & `tela v0.5.26` Adaptation
-- **Full-Stack Multi-Image AI Expansion Fix**:
-  - Fixed AI prompt expansion reading only Reference Image 1 across all 8 local AI Agents (Antigravity / Claude / Codex / Gemini / Qwen / DeepSeek / Ollama / LM Studio), OpenAI-compatible APIs, and Infinite Canvas, so every reference image plus first/last frames participate together.
+- **Full-Stack Multi-Image AI Expansion Fix + Doubao & WorkBuddy Local AI Agents**:
+  - Fixed AI prompt expansion reading only Reference Image 1 across local AI Agents, OpenAI-compatible APIs, and Infinite Canvas, so every reference image plus first/last frames participate together.
+  - Added **Doubao (`doubao` CLI)** auto-discovery and short/long/multi-image `prompt.txt` adapter, and expanded **WorkBuddy / CodeBuddy** (`workbuddy` / `codebuddy` / `cbc`) paths, `~/.codebuddy` / `~/Doubao` desktop hints, and CLI `install_hint` guidance.
 - **`sfumato-ai/tela v0.5.26` Baseline & Manual Kernel Directory (`tela_bin_dir`)**:
   - Updated `BEST_TELA_VERSION` to `"0.5.26"`; added a Settings control to manually point Studio at a custom local `tela` folder (with native folder browse, reset to built-in `bin/`, and hot-reload that preserves built-in FFmpeg discovery).
 
@@ -46,8 +36,8 @@ All notable changes to **Tela Studio** are documented in this file.
   - Fixed `commit_tight` erroneously suggesting `text=int4` when 4-bit text encoding is already enabled, and added a preflight warning when custom host RAM budgets approach physical RAM (Windows TDR risk).
 - **GTX 10 / Pascal `sm_61` Unsupported Banner ([Issue #98](https://github.com/panxxpan/Tela-H3-Studio/issues/98), thanks [@Douglas198196](https://github.com/Douglas198196))**:
   - Added a prominent top-bar banner for unsupported legacy GPUs (GTX 10 / Pascal `sm_61`) and explicit requirements notes in English and Chinese docs.
-- **18-Module Frontend Split & Upstream Notice Files**:
-  - Split `video-storyboard.js`, `task-drawer.js`, and `preset-workshop-io.js` keeping all 18 frontend modules under 1,800 lines, and added `LICENSE.LGPL-2.1` and `THIRD_PARTY_NOTICES.txt`.
+- **18-Module Frontend Split, Preset Center IO Fix & Upstream Notice Files**:
+  - Split `video-storyboard.js`, `task-drawer.js`, and `preset-workshop-io.js` keeping all 18 frontend modules under 1,800 lines; added the static `preset-workshop-io.js` import in `main.js` plus a permanent browser-reachability guard (restoring Preset Center Import/Export/Apply and Pro preset bars); added 4-segment hotfix semver support in updaters; and added `LICENSE.LGPL-2.1` and `THIRD_PARTY_NOTICES.txt`.
 
 ---
 

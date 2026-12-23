@@ -6,17 +6,6 @@
 
 ---
 
-## v0.5.8.1（2026-12-23）
-
-### 热修与体验补强
-- **修复配置中心「导入配置 / 导出 / 使用」在浏览器中无响应**：补全 `studio/static/js/main.js` 对 `preset-workshop-io.js` 的静态 ESM 导入，恢复配置中心导入、导出、应用与专业模式快速切换栏等全部 18 个动作；同时在架构测试中新增全模块从 `main.js` 的静态可达性门禁，防止后续拆模块再次遗漏。
-- **本地 AI Agent 新增豆包（`doubao` CLI）与升级 WorkBuddy / CodeBuddy**：
-  - 新增 **豆包 (`doubao`)** 自动探测（兼容 npm 全局 `doubao.cmd`、`~/.local/bin` 及 `~/Doubao` / `Bytedance/Doubao` 桌面端提示）与短文本 / 长文本 / 多参考图 `prompt.txt` 适配。
-  - 扩展 **WorkBuddy / CodeBuddy** 探测命令（`workbuddy` / `codebuddy` / `cbc`）、安装路径及 `~/.codebuddy` / `~/.workbuddy` 桌面端提示，并在“未装命令行”提示中直接展示安装命令（`npm i -g @tencent-ai/codebuddy-code` / `npm i -g @bytedance/doubao-cli`）。
-- **四段式热修版本号兼容**：自更新器 `parse_semver`、`BACKUP_NAME_RE` 与无限画布版本解析已支持四段式热修号（如 `v0.5.8.1`）。
-
----
-
 ## v0.5.8（2026-12-23）
 
 ### 原生视频扩画（ReFrame）、双阶段无缝接力与预设工坊增强
@@ -26,8 +15,9 @@
   - 支持一采按 `--stop-after-step` 提前交棒、二采通过 `--canvas` + `--resume-step` 同分辨率原生接力精修；预设工坊同步补齐导出/导入与 ReFrame 挂载支持。
 
 ### 多参考图 AI 扩写修复与 `tela v0.5.26` 引擎适配
-- **多参考图 AI 扩写全链路修复**：
-  - 修复 AI 提示词扩写仅读取参考图 1 的问题，完整打通本地 8 款 AI Agent（Antigravity / Claude / Codex / Gemini / Qwen / DeepSeek / Ollama / LM Studio）、OpenAI 兼容 API 与无限画布，支持全部参考图与首/尾帧多图协同看图扩写。
+- **多参考图 AI 扩写全链路修复 & 新增豆包 / 升级 WorkBuddy 本地 AI Agent**：
+  - 修复 AI 提示词扩写仅读取参考图 1 的问题，完整打通本地 AI Agent、OpenAI 兼容 API 与无限画布，支持全部参考图与首/尾帧多图协同看图扩写。
+  - 新增 **豆包 (`doubao` CLI)** 自动发现与短文本 / 长文本 / 多图 `prompt.txt` 适配，并扩展 **WorkBuddy / CodeBuddy**（`workbuddy` / `codebuddy` / `cbc`）安装路径、`~/.codebuddy` / `~/Doubao` 桌面端提示与命令行安装引导。
 - **升级适配 `sfumato-ai/tela v0.5.26` & 手动指定内核目录（`tela_bin_dir`）**：
   - `BEST_TELA_VERSION` 同步至 `0.5.26`；设置弹窗新增手动指定本地 `tela` 内核目录（支持浏览与一键恢复内置 `bin/`，热重载不破坏内置 FFmpeg 探测）。
 
@@ -46,8 +36,8 @@
   - 修复已启用 `text=int4` 时仍误提示“开启 text=int4”的文案问题，并新增主机物理内存接近极限 / Windows TDR 风险预检警告。
 - **GTX 10 / Pascal `sm_61` 不兼容提示（[Issue #98](https://github.com/panxxpan/Tela-H3-Studio/issues/98)，感谢 [@Douglas198196](https://github.com/Douglas198196)）**：
   - 顶栏新增老卡架构不兼容显眼横幅，并在中英文 README 明确写出硬件门槛。
-- **前端 18 模块结构瘦身与许可证补全**：
-  - 拆分 `video-storyboard.js`、`task-drawer.js`、`preset-workshop-io.js`，全部 18 个前端模块严格控制在 1800 行内；新增 `LICENSE.LGPL-2.1` 与 `THIRD_PARTY_NOTICES.txt` 跟随上游声明。
+- **前端 18 模块结构瘦身、ESM 入口修复与许可证补全**：
+  - 拆分 `video-storyboard.js`、`task-drawer.js`、`preset-workshop-io.js`，全部 18 个前端模块严格控制在 1800 行内；补全 `main.js` 对 `preset-workshop-io.js` 的静态导入并新增全模块静态可达性门禁（确保配置中心导入/导出/应用与专业模式快速切换栏正常生效）；自更新器新增四段式热修版本号解析支持；新增 `LICENSE.LGPL-2.1` 与 `THIRD_PARTY_NOTICES.txt` 跟随上游声明。
 
 ---
 

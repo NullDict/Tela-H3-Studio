@@ -1599,7 +1599,7 @@
   "action.close": "关闭",
   "console.started": "已启动",
   "console.keep_open": "请保持此后台窗口开启，关闭浏览器即可退出",
-  "bootstrap.title": "Tela Studio · MiniMax-H3 创作中台 v0.5.8.1",
+  "bootstrap.title": "Tela Studio · MiniMax-H3 创作中台 v0.5.8",
   "bootstrap.python_missing": "[自动配置] 未找到现成 Python 3.9+，正在从国内华为云镜像自动拉取 11MB 官方绿色免安装版 Python 3.12...",
   "bootstrap.download_source": "  -> 下载源: {0}",
   "bootstrap.fallback": "  -> 切换备用源...",

@@ -1,7 +1,7 @@
-# Tela Studio v0.5.8.1
+# Tela Studio v0.5.8
 
 [![Language: English | 简体中文 | 繁體中文](https://img.shields.io/badge/Language-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blue)](#language-support--多语言支持)
-[![Release: v0.5.8.1](https://img.shields.io/badge/Release-v0.5.8.1-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
+[![Release: v0.5.8](https://img.shields.io/badge/Release-v0.5.8-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
 [![Engine: tela v0.5.26 / main](https://img.shields.io/badge/Best%20Engine-tela%20v0.5.26%20%2F%20main-10B981)](https://github.com/sfumato-ai/tela/releases)
 
 **English** | [简体中文](./README.zh-CN.md) | [Changelog](./CHANGELOG.md)
@@ -23,25 +23,20 @@ Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://g
 - Switching languages affects presentation only — model identifiers, user prompts, CLI flags, and generation payloads stay 100% identical.
 - See the [localization guide](./docs/I18N.md) for the i18n architecture, `tools/audit_i18n.py` maintenance workflow, and adding new languages.
 
-## What's New in v0.5.8.1
-
-- **Preset Center Import / Export / Apply Hotfix**: Added the missing static ESM import for `preset-workshop-io.js` in `studio/static/js/main.js`, restoring all 18 Preset Center IO/apply actions in real browsers, and added a permanent ESM reachability check.
-- **Local AI Agents — Doubao & WorkBuddy Upgrade**: Added **Doubao (`doubao` CLI)** auto-discovery and multi-image/long-prompt adapter, expanded **WorkBuddy / CodeBuddy** (`workbuddy` / `codebuddy` / `cbc`) and `~/.codebuddy` / `~/Doubao` desktop hints with `install_hint` guidance, and added 4-segment hotfix semver support to the updaters.
-
-### Earlier in v0.5.8
+## What's New in v0.5.8
 
 - **Native Video Outpaint (ReFrame) & Local Erase/Replace Rescue**:
   - Added a Clean-Room **ReFrame** workspace supporting multi-aspect outpainting (16:9 / 9:16 / 1:1 / 21:9, etc.), free offsets, local mask erase/replace rescue, automatic 32px alignment, and on-demand `H3-ReFrame` LoRA downloads via ModelScope / HuggingFace.
 - **Same-Resolution Dual-Pass Handoff & Preset Workshop**:
   - Hand off Pass 1 (`--stop-after-step`) directly into Pass 2 (`--canvas` + `--resume-step`) at native resolution, with ReFrame hooks and import/export polish in Preset Workshop.
-- **Full-Stack Multi-Image AI Prompt Expansion Fix**:
-  - Fixed AI expansion reading only Reference Image 1 across all 8 local AI Agents, OpenAI-compatible APIs, and Infinite Canvas, enabling multi-image + first/last-frame reasoning.
+- **Full-Stack Multi-Image AI Prompt Expansion Fix + Doubao & WorkBuddy Agents**:
+  - Fixed AI expansion reading only Reference Image 1 across local AI Agents, OpenAI-compatible APIs, and Infinite Canvas; added **Doubao (`doubao` CLI)** and expanded **WorkBuddy / CodeBuddy** (`workbuddy` / `codebuddy` / `cbc`) + `~/.codebuddy` / `~/Doubao` desktop hints with CLI `install_hint` guidance.
 - **`sfumato-ai/tela v0.5.26` Baseline & Manual Kernel Directory (`tela_bin_dir`)**:
   - Synced `BEST_TELA_VERSION` to `"0.5.26"`; added a Settings control to point Studio at a custom local `tela` folder (with browse, reset to built-in `bin/`, and hot-reload preserving built-in FFmpeg discovery).
 - **Unified Native Save As & Reveal File**:
   - Wired Stage, Beginner Lightbox, and Task History to native OS **Save As** (`/api/media/save-as`) and **Reveal** (`/api/media/reveal`) dialogs, with automatic LAN/headless browser download fallback and fixed `#` / space URL encoding.
 - **Community Issue Fixes & 18-Module Slimming**:
-  - Fixed Storyboard single-shot rendering preserving `sh.ref` / `shotsRefs` with `ref ×N` badges ([Issue #99](https://github.com/panxxpan/Tela-H3-Studio/issues/99), thanks [@LQRIDGE](https://github.com/LQRIDGE)); bypassed chunking for native O(1) RelayVSR streaming on `tela >= 0.5.26` with chunk/overlap controls ([Issue #97](https://github.com/panxxpan/Tela-H3-Studio/issues/97), thanks [@Ehustein](https://github.com/Ehustein)); added a visual Inpaint mask brush editor ([Issue #60](https://github.com/panxxpan/Tela-H3-Studio/issues/60), thanks [@aije](https://github.com/aije)); fixed `text=int4` guard messaging and added host RAM / Windows TDR warning ([Issue #96](https://github.com/panxxpan/Tela-H3-Studio/issues/96), thanks [@gensou747](https://github.com/gensou747)); added a GTX 10 / Pascal `sm_61` unsupported banner ([Issue #98](https://github.com/panxxpan/Tela-H3-Studio/issues/98), thanks [@Douglas198196](https://github.com/Douglas198196)); split into 18 frontend modules (`<1,800` lines each) and added `LICENSE.LGPL-2.1` + `THIRD_PARTY_NOTICES.txt`.
+  - Fixed Storyboard single-shot rendering preserving `sh.ref` / `shotsRefs` with `ref ×N` badges ([Issue #99](https://github.com/panxxpan/Tela-H3-Studio/issues/99), thanks [@LQRIDGE](https://github.com/LQRIDGE)); bypassed chunking for native O(1) RelayVSR streaming on `tela >= 0.5.26` with chunk/overlap controls ([Issue #97](https://github.com/panxxpan/Tela-H3-Studio/issues/97), thanks [@Ehustein](https://github.com/Ehustein)); added a visual Inpaint mask brush editor ([Issue #60](https://github.com/panxxpan/Tela-H3-Studio/issues/60), thanks [@aije](https://github.com/aije)); fixed `text=int4` guard messaging and added host RAM / Windows TDR warning ([Issue #96](https://github.com/panxxpan/Tela-H3-Studio/issues/96), thanks [@gensou747](https://github.com/gensou747)); added a GTX 10 / Pascal `sm_61` unsupported banner ([Issue #98](https://github.com/panxxpan/Tela-H3-Studio/issues/98), thanks [@Douglas198196](https://github.com/Douglas198196)); split into 18 frontend modules (`<1,800` lines each), fixed static `preset-workshop-io.js` import in `main.js` (restoring Preset Center Import/Export/Apply), added 4-segment hotfix semver support, and added `LICENSE.LGPL-2.1` + `THIRD_PARTY_NOTICES.txt`.
 
 ### Earlier in v0.5.7
 
@@ -143,7 +138,7 @@ Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://g
 
 ## Installation
 
-1. Download the single unified Windows + Linux archive `Tela-H3-Studio-v0.5.8.1.zip` from [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) (or click **Code → Download ZIP**) and extract it.
+1. Download the single unified Windows + Linux archive `Tela-H3-Studio-v0.5.8.zip` from [Releases](https://github.com/panxxpan/Tela-H3-Studio/releases) (or click **Code → Download ZIP**) and extract it.
 2. Copy `studio/`, `run_tela.py`, `启动Tela创作中台.bat`, and `启动Tela创作中台.sh` into your extracted `tela` folder alongside `bin`:
 
    ```text
