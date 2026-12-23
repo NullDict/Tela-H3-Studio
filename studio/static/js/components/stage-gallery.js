@@ -624,14 +624,14 @@ export function renderActiveStage() {
   const it = activeStageItem;
   if (task === 'swap') {
     const has = !!(it && it.kind === 'swap');
-    ['stSwapMedia', 'stSwapDl', 'stSwapLastFrame', 'stSwapToUp', 'stSwapClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
+    ['stSwapMedia', 'stSwapDl', 'stSwapReveal', 'stSwapLastFrame', 'stSwapToUp', 'stSwapClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
     document.getElementById('stSwapEmpty')?.classList.toggle('hidden', has);
     document.getElementById('stSwapReuse')?.classList.toggle('hidden', !(has && it.meta?.params));
     if (has) {
       const seedTag = (it.meta?.seed != null && Number(it.meta.seed) >= 0) ? `seed=${it.meta.seed}` : '';
       const durTag = it.meta?.duration ? `${it.meta.duration}s` : '';
       document.getElementById('stSwapMeta').textContent = [it.meta?.size || '', durTag, seedTag, it.elapsed_text || '', it.time_str || ''].filter(Boolean).join(' · ');
-      document.getElementById('stSwapDl').href = it.url;
+      const dlEl = document.getElementById('stSwapDl'); if (dlEl && dlEl.tagName === 'A') dlEl.href = it.url;
       const activeMode = _activeSwapCompareMode();
       const [activeOutId, activeOrigId] = _swapPaneIds(activeMode);
       const outEl = document.getElementById(activeOutId);
@@ -648,14 +648,14 @@ export function renderActiveStage() {
     renderStageParamsFold('swap', has ? it : null);
   } else if (task === 'video') {
     const has = !!(it && it.kind === 'video');
-    ['stVidMedia', 'stVidDl', 'stVidLastFrame', 'stVidToUp', 'stVidClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
+    ['stVidMedia', 'stVidDl', 'stVidReveal', 'stVidLastFrame', 'stVidToUp', 'stVidClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
     document.getElementById('stVidEmpty')?.classList.toggle('hidden', has);
     document.getElementById('stVidReuse')?.classList.toggle('hidden', !(has && it.meta?.params));
     const mv = document.getElementById('vidMainOut');
     if (has) {
       const seedTag = (it.meta?.seed != null && Number(it.meta.seed) >= 0) ? `seed=${it.meta.seed}` : '';
       document.getElementById('stVidMeta').textContent = [it.meta?.size || '', it.meta?.seconds ? `${it.meta.seconds}s` : '', seedTag, it.elapsed_text || '', it.size_mb ? `${it.size_mb}MB` : ''].filter(Boolean).join(' · ');
-      document.getElementById('stVidDl').href = it.url;
+      const dlEl = document.getElementById('stVidDl'); if (dlEl && dlEl.tagName === 'A') dlEl.href = it.url;
       if (mv) {
         mv.src = it.url;
         try { mv.pause(); } catch {}
@@ -666,13 +666,13 @@ export function renderActiveStage() {
     renderStageParamsFold('video', has ? it : null);
   } else if (task === 'upscale') {
     const has = !!(it && it.kind === 'upscale');
-    ['stUpMedia', 'stUpDl', 'stUpAgain', 'stUpClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
+    ['stUpMedia', 'stUpDl', 'stUpReveal', 'stUpAgain', 'stUpClear'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
     document.getElementById('stUpEmpty')?.classList.toggle('hidden', has);
     document.getElementById('stUpReuse')?.classList.toggle('hidden', !(has && it.meta?.params));
     if (has) {
       const seedTag = (it.meta?.seed != null && Number(it.meta.seed) >= 0) ? `seed=${it.meta.seed}` : '';
       document.getElementById('stUpMeta').textContent = [it.meta?.upscaler_family || '超分', `${it.meta?.scale || 2}×`, it.meta?.size || '', seedTag, it.elapsed_text || '', it.size_mb ? `${it.size_mb}MB` : ''].filter(Boolean).join(' · ');
-      document.getElementById('stUpDl').href = it.url;
+      const dlEl = document.getElementById('stUpDl'); if (dlEl && dlEl.tagName === 'A') dlEl.href = it.url;
     }
     applyUpscaleStageMode(has ? it : null);
     renderStageParamsFold('upscale', has ? it : null);
@@ -680,15 +680,65 @@ export function renderActiveStage() {
     const has = !!(it && it.kind === 'image');
     document.getElementById('stImgEmpty')?.classList.toggle('hidden', has);
     document.getElementById('stImgMedia')?.classList.toggle('hidden', !has);
-    ['stImgToSwap', 'stImgToVid', 'stImgToUp', 'stImgClear', 'stImgDl'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
+    ['stImgToSwap', 'stImgToVid', 'stImgToUp', 'stImgClear', 'stImgDl', 'stImgReveal'].forEach(id => document.getElementById(id)?.classList.toggle('hidden', !has));
     document.getElementById('stImgReuse')?.classList.toggle('hidden', !(has && it.meta?.params));
     if (has) {
       const seedTag = (it.meta?.seed != null && Number(it.meta.seed) >= 0) ? `seed=${it.meta.seed}` : '';
       document.getElementById('stImgMeta').textContent = [it.meta?.size || '', it.meta?.used_h3_image_dit ? 'H3-Image' : '单帧', seedTag, it.elapsed_text || '', it.size_mb ? `${it.size_mb}MB` : ''].filter(Boolean).join(' · ');
-      document.getElementById('stImgDl').href = it.url;
+      const dlEl = document.getElementById('stImgDl'); if (dlEl && dlEl.tagName === 'A') dlEl.href = it.url;
       document.getElementById('imgMainOut').src = it.url;
     }
     renderStageParamsFold('image', has ? it : null);
+  }
+}
+
+export async function saveAsMediaItem(opts = {}) {
+  const kind = String(opts.kind || '').trim();
+  const rel = String(opts.rel || '').trim();
+  const url = String(opts.url || '').trim();
+  const default_name = String(opts.default_name || opts.name || '').trim();
+  if (!url && !rel) return toast('请先选择要保存的成片');
+  try {
+    const res = await callApiJson('/api/media/save-as', {
+      method: 'POST',
+      body: JSON.stringify({ kind, rel, url, default_name }),
+    });
+    if (res?.fallback_download && res?.download_url) {
+      const a = document.createElement('a');
+      a.href = res.download_url;
+      if (res.name || default_name) a.download = res.name || default_name;
+      document.body?.appendChild?.(a);
+      a.click?.();
+      a.remove?.();
+      return toast(`已开始下载：${res.name || default_name}`);
+    }
+    if (res?.canceled) return;
+    if (res?.path) toast(`已另存为：${res.path}`);
+  } catch (err) {
+    toast(err?.message || '另存为失败');
+  }
+}
+
+export function saveAsActiveStage() {
+  if (!activeStageItem || (!activeStageItem.url && !activeStageItem.rel)) return toast('请先选择一个已生成的成片');
+  return saveAsMediaItem({
+    kind: activeStageItem.kind,
+    rel: activeStageItem.rel,
+    url: activeStageItem.url,
+    name: activeStageItem.name,
+  });
+}
+
+export async function revealActiveStageFile() {
+  if (!activeStageItem || (!activeStageItem.url && !activeStageItem.rel)) return toast('请先选择一个已生成的成片');
+  try {
+    const res = await callApiJson('/api/media/reveal', {
+      method: 'POST',
+      body: JSON.stringify({ kind: activeStageItem.kind, rel: activeStageItem.rel, url: activeStageItem.url }),
+    });
+    if (res?.path) toast(`已定位文件：${res.path}`);
+  } catch (err) {
+    toast(err?.message || '定位文件失败');
   }
 }
 
@@ -1673,7 +1723,7 @@ registerActions({
   loadGallery, refreshGallerySafe, syncGalleryForCompletedTask, selectGalleryItem, syncGalleryActiveCard,
   isStagePreviewCollapsed, isGalleryCollapsed, applyStageGalleryCollapseState, toggleStagePreviewCollapse, toggleGalleryCollapse,
   toggleGalleryStarFilter, toggleGalleryStar, toggleStagePromptExpand, copyStagePrompt, renderStageParamsFold, _formatElapsedCompact,
-  pauseAllStageVideos, releaseStageVideos, clearActiveStage, renderActiveStage, handoffActiveToUpscale,
+  pauseAllStageVideos, releaseStageVideos, clearActiveStage, renderActiveStage, saveAsMediaItem, saveAsActiveStage, revealActiveStageFile, handoffActiveToUpscale,
   selectGalleryByName, setGalPage, renderGallery, deleteGallery, extractLastFrameToVideo,
   handoffImage, reuseActiveStageMeta, applyMetaParamsToWorkspace, toggleSwapPip,
   toggleSwapFullscreen, initSwapSeekSync, setSwapStage, updateXrayOpacity,

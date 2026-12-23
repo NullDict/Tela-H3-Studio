@@ -744,6 +744,9 @@ function _pqBuildUpscalePayload() {
     out_name: state.upscale.outName || '',
     batch_count: Number(state.upscale.batchCount) || 1,
     batch_seed_mode: state.upscale.batchSeedMode || 'random',
+    relayvsr_chunk_mode: state.upscale.relayvsrChunkMode || 'auto',
+    relayvsr_chunk_sec: Math.max(5, Math.min(300, numOr(state.upscale.relayvsrChunkSec, 30))),
+    relayvsr_chunk_overlap_frames: Math.max(0, Math.min(24, Math.round(numOr(state.upscale.relayvsrChunkOverlap, 0)))),
     extra_args: isPro ? (document.getElementById('puExtra')?.value || '') : ''
   };
 }

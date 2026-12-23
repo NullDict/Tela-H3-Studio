@@ -197,6 +197,7 @@ class DeleteRefModReq(MigratedModel):
 
 class SettingsReq(MigratedModel):
     models_dir: str | None = None
+    tela_bin_dir: str | None = None
     gpu_device: int | None = None
     vram_policy: str | None = None
     vram_budget_mode: str | None = None  # recommended | low | high | custom | unlimited
@@ -467,6 +468,9 @@ class UpscaleReq(MigratedModel):
     batch_count: int = 1
     batch_seed_mode: str = "random"
     gpu_limit: int | None = None
+    relayvsr_chunk_mode: str = "auto"  # auto | custom | off
+    relayvsr_chunk_sec: float = 30.0
+    relayvsr_chunk_overlap_frames: int = 0
     extra_args: str = ""
 
 
@@ -536,6 +540,19 @@ class GalleryStarReq(MigratedModel):
     rel: str = ""
     name: str = ""
     starred: bool | None = None
+
+
+class SaveAsMediaReq(MigratedModel):
+    kind: str = ""
+    rel: str = ""
+    url: str = ""
+    default_name: str = ""
+
+
+class RevealFileReq(MigratedModel):
+    kind: str = ""
+    rel: str = ""
+    url: str = ""
 
 
 class AutoShutdownArmReq(MigratedModel):

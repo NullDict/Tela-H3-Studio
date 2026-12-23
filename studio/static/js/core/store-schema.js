@@ -151,6 +151,7 @@ export const state = {
     inputPath: '', inputUrl: '', inputName: '', inputMediaType: '', inputMeta: null,
     upscaler: 'relayvsr', scale: 2, quant: 'int8',
     detail: 1.0, interval: 15, colorFix: 'lab', batchSize: 0, overlap: 2, tile: 0, tileOverlap: 64, noise: 1.0,
+    relayvsrChunkMode: 'auto', relayvsrChunkSec: 30, relayvsrChunkOverlap: 0,
     outName: '', batchCount: 1, batchSeedMode: 'random'
   }
 };
@@ -457,6 +458,9 @@ export const DEPRECATED_UI_ALIASES = {
     tile_overlap: 'tileOverlap',
     batch_count: 'batchCount',
     batch_seed_mode: 'batchSeedMode',
+    relayvsr_chunk_mode: 'relayvsrChunkMode',
+    relayvsr_chunk_sec: 'relayvsrChunkSec',
+    relayvsr_chunk_overlap_frames: 'relayvsrChunkOverlap',
   },
 };
 

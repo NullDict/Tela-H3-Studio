@@ -976,7 +976,7 @@ function _bwRenderLightboxBody() {
       ${it.kind === 'image' && it.path ? `<button type="button" class="btn btn-sm" onclick="bwHandoffLbImage('video')">以此图生视频</button><button type="button" class="btn btn-sm" onclick="bwHandoffLbImage('swap')">去视频换人</button>` : ''}
       <button type="button" class="btn btn-sm" onclick="bwHandoffLbUpscale()">2× 超分</button>
     </div>
-    <a class="btn btn-sm btn-blue" href="${esc(it.url)}" download>下载保存</a>`;
+    <button type="button" class="btn btn-sm btn-blue" data-kind="${esc(it.kind || '')}" data-rel="${esc(it.rel || '')}" data-url="${esc(it.url || '')}" data-name="${esc(it.name || '')}" onclick="saveAsMediaItem({kind:this.dataset.kind,rel:this.dataset.rel,url:this.dataset.url,name:this.dataset.name})">另存为</button>`;
 
   const promptStr = String(it.meta?.prompt || it.meta?.params?.prompt || '').trim();
   if (pFold && pTxt) {

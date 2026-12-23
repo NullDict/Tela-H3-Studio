@@ -389,6 +389,8 @@ export function renderTopHardware() {
   const txt = document.getElementById('topGpuTxt');
   const bT = document.getElementById('bMatchTitle');
   const bS = document.getElementById('bMatchSub');
+  const hwBanner = document.getElementById('hwUnsupportedBanner');
+  const hwBannerTxt = document.getElementById('hwUnsupportedTxt');
 
   const vram = doc.vram_total_gb || 0;
   const gpu = doc.gpu_name || '未检测到 GPU';
@@ -406,8 +408,15 @@ export function renderTopHardware() {
     txt.textContent = `${gpuPrefix}${gpu} (sm_${cc})${cudaTag} · 架构不支持`;
     bT.textContent = `${gpuPrefix}显卡架构暂不支持 (sm_${cc})`;
     bS.textContent = '官方 Tela 预编译包需 RTX 30/40/50 系 (sm_86+)，Turing sm_75 需自编译 v0.5.20+';
+    if (hwBanner) hwBanner.classList.remove('hidden');
+    if (hwBannerTxt) {
+      hwBannerTxt.textContent = cc > 0 && cc < 75
+        ? `检测到显卡 ${gpu} (sm_${cc})：GTX 10 系 (Pascal sm_61) 及更早架构不受官方 Tela 预编译内核支持（官方二进制仅支持 RTX 30/40/50 sm_86+；RTX 20 sm_75 需自编译 v0.5.20+）。`
+        : `检测到显卡 ${gpu} (sm_${cc}) 暂不受当前 Tela 内核支持。`;
+    }
     return;
   }
+  if (hwBanner) hwBanner.classList.add('hidden');
   const isTuring = cc >= 75 && cc < 86;
   const envOk = env.cublas_ok && env.ffmpeg_ok && env.driver?.driver_ok !== false;
   const anyReady = models.ready_for_swap || models.ready_for_video || models.ready_for_image || models.ready_for_upscale;

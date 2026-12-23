@@ -43,6 +43,7 @@ from studio.compilers.solver_guards import (
     _add_conflict,
     _add_model_readiness,
     _audit_extra_cli_args,
+    _audit_host_ram_budget_guard,
     _build_chained_post_upscale_cmd,
     _compute_streaming_budget,
     _enrich_vram_plan_policy,
@@ -1395,6 +1396,7 @@ def compile_video_plan(
         tela_version=tela_ver,
         refiner_host=refiner_host_vid,
     )
+    app_attr("_audit_host_ram_budget_guard", _audit_host_ram_budget_guard)(conflicts, cfg, doc)
 
     dp_info_vid = _resolve_and_validate_dual_pass(
         req,
@@ -2728,6 +2730,7 @@ def compile_swap_plan(
         tela_version=tela_ver,
         refiner_host=refiner_host_swap,
     )
+    app_attr("_audit_host_ram_budget_guard", _audit_host_ram_budget_guard)(conflicts, cfg, doc)
 
     dp_info_sw = _resolve_and_validate_dual_pass(
         req,
@@ -3672,6 +3675,7 @@ def compile_image_plan(
         tela_version=tela_ver,
         refiner_host=refiner_host_img,
     )
+    app_attr("_audit_host_ram_budget_guard", _audit_host_ram_budget_guard)(conflicts, cfg, doc)
 
     cli_img_ckpt = res_spec_fn(final_ckpt, scan_img.get("available_dit", []))
     cli_img_lora = res_spec_fn(final_lora, scan_img.get("available_loras", []))
@@ -4011,6 +4015,7 @@ def compile_upscale_plan(
     if str(cfg.get("vram_budget_mode") or "").strip().lower() == "unlimited" or str(resolved_bmode) == "unlimited":
         vram_budget = ""
         vram_budget_gb = 0.0
+    app_attr("_audit_host_ram_budget_guard", _audit_host_ram_budget_guard)(conflicts, cfg, doc)
     in_arg = in_raw or "<input_media>"
     is_vid_in = bool(in_raw and _is_video_path(in_raw))
     is_vid_upscale_target = is_vid_in or (

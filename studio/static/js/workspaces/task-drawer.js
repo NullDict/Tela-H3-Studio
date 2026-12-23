@@ -313,7 +313,7 @@ export function renderHistoryPane() {
         <button type="button" class="btn btn-sm" onclick="prefillFromHistory('${esc(it.id)}')">回填修改</button>
         ${canLastFrame ? `<button type="button" class="btn btn-sm" data-kind="${esc(it.kind)}" data-rel="${esc(it.output_rel || it.output_name)}" onclick="extractLastFrameToVideo(this.dataset.kind, this.dataset.rel)">尾帧续拍</button>` : ''}
         ${(st === 'done' && outPath) ? `<button type="button" class="btn btn-sm" onclick="handoffHistoryToUpscale('${esc(it.id)}')">2× 超分</button>` : ''}
-        ${(st === 'done' && it.result_url) ? `<a class="btn btn-sm" href="${esc(it.result_url)}" download>下载</a>` : ''}
+        ${(st === 'done' && (it.result_url || it.output_rel)) ? `<button type="button" class="btn btn-sm" data-kind="${esc(it.kind || '')}" data-rel="${esc(it.output_rel || it.output_name || '')}" data-url="${esc(it.result_url || '')}" data-name="${esc(it.output_name || '')}" onclick="saveAsMediaItem({kind:this.dataset.kind,rel:this.dataset.rel,url:this.dataset.url,name:this.dataset.name})">另存为</button>` : ''}
         <button type="button" class="btn btn-sm" onclick="deleteHistoryTask('${esc(it.id)}')">删除</button>
       </div>
       ${_historyParamsTableHtml(it.params)}

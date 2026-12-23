@@ -44,6 +44,7 @@ from studio.compilers.solver_guards import _plan_readiness, compute_vram_budget_
 from studio.compilers.specs_features import _compute_pipeline_stage_sizes
 from studio.core.config_store import _fallback_model_roots, load_config
 from studio.core.context import (
+    DEFAULT_CONTEXT,
     OUTPUT_DIR,
     ROOT_DIR,
     STUDIO_DIR,
@@ -1251,6 +1252,9 @@ def get_studio_status() -> dict[str, Any]:
             "commit_avail_gb": doctor["commit_avail_gb"],
             "pagefile_gb": doctor["pagefile_gb"],
             "tela_exe_ok": tela_exe.is_file(),
+            "effective_tela_exe": str(tela_exe),
+            "effective_tela_dir": str(tela_exe.parent),
+            "default_bin_dir": str(app_attr("BIN_DIR", DEFAULT_CONTEXT.BIN_DIR)),
             "cublas_ok": cuda_info["ok"],
             "cuda_toolkit": cuda_info.get("toolkit", "cu12"),
             "cuda_missing_dlls": cuda_info["missing_dlls"],
@@ -1521,11 +1525,12 @@ def list_gallery_items(
                 g_aspect = str(params_meta.get("aspect") or ("9:16" if item_kind == "image" else "16:9"))
                 g_orient = "portrait" if g_aspect in ("9:16", "3:4") else ("square" if g_aspect == "1:1" else "landscape")
             st_stat = p.stat()
-            item_url = f"/outputs/{folder}/{rel_posix}"
+            item_url = f"/outputs/{quote(folder)}/" + "/".join(quote(seg) for seg in rel_posix.split("/"))
             created_iso = str(
                 meta_obj.get("created_at")
                 or datetime.datetime.fromtimestamp(st_stat.st_mtime).isoformat(timespec="seconds")
             )
+            orig_rel_posix = f"{sub}{orig_pair.name}"
             item_entry: dict[str, Any] = {
                 "kind": item_kind,
                 "name": p.name,
@@ -1533,7 +1538,7 @@ def list_gallery_items(
                 "path": str(p),
                 "url": item_url,
                 "thumb_url": _thumb_url_for_output(item_url, width=360, version=int(st_stat.st_mtime)),
-                "orig_url": f"/outputs/{folder}/{sub}{orig_pair.name}" if orig_pair.is_file() else "",
+                "orig_url": (f"/outputs/{quote(folder)}/" + "/".join(quote(seg) for seg in orig_rel_posix.split("/"))) if orig_pair.is_file() else "",
                 "mtime": st_stat.st_mtime,
                 "time_str": datetime.datetime.fromtimestamp(st_stat.st_mtime).strftime("%m-%d %H:%M"),
                 "created_at": created_iso,

@@ -1018,7 +1018,7 @@ test('v0.5.4 UI: PR #73 compact stage params, collapsible prompt, 19x19 star & i
   assert.ok(html.includes('/home/user/Tela_Models'));
   assert.ok(html.includes('物理总显存 − 系统/桌面占用 − 安全缓冲'));
   assert.ok(html.includes('正在核对本机 Tela 引擎与最佳兼容版本...'));
-  assert.ok(html.includes('id="updTelaBest" data-i18n-skip>v0.5.25</code>'));
+  assert.ok(html.includes('id="updTelaBest" data-i18n-skip>v0.5.26</code>'));
 
   // Populate models with TaoMate-RefVSR and check gating on <0.5.24 vs 0.5.24
   ctx.appStatus = {
@@ -1507,7 +1507,7 @@ test('v0.5.6 UI: Storyboard global audio reference (<Audio 1>) & Infinite Canvas
   const html = read('studio/static/index.html');
   assert.ok(html.includes("pickFile('shotsGlobalAudio')"));
   assert.ok(html.includes('v0.5.7'));
-  assert.ok(html.includes('v0.5.25'));
+  assert.ok(html.includes('v0.5.26'));
 
   const env = createFrontendEnv();
   const { ctx, doc } = env;
@@ -1685,6 +1685,76 @@ test('multi-image AI expansion strips modifiers, infers missing media_type, send
   assert.ok(expandFn.includes('telaState.image.canvasPath = n.data.canvas?.path'));
   assert.ok(expandFn.includes('telaState.image.facefix = !!n.data.facefix;'));
   assert.ok(expandFn.includes('telaState.image.aspect = n.data.aspect'));
+});
+
+test('v0.5.8 UI: single-shot preserves sh.ref & global refs, Save As calls native endpoint, unsupported GPU banner, and image mask editor guard', async () => {
+  const { ctx, doc, fetches } = createFrontendEnv();
+  const prevFetch = ctx.fetch;
+
+  // 1. renderSingleShot preserves per-shot sh.ref & global shotsRefs in single-shot 'shots' mode
+  ctx.task = 'video';
+  ctx.state.video.submode = 'shots';
+  ctx.state.video.shotsMode = 'frames';
+  ctx.state.video.shotsRefs = [{ path: 'D:\\refs\\global.png', name: 'global.png', url: '/outputs/uploads/global.png', media_type: 'image' }];
+  ctx.state.video.shots = [
+    { prompt: 'Shot 1 hero walk', seconds: 4, frames: 97, chain: false, first_frame: 'D:\\refs\\f0.png', ref: ['D:\\refs\\s1_a.png', 'D:\\refs\\s1_b.png'] },
+  ];
+  ctx.renderShotCards();
+  assert.ok(doc.getElementById('pVidShotsList').innerHTML.includes('ref ×2'));
+  await ctx.renderSingleShot(0);
+  const genVidCall = fetches.filter(f => f.url === '/api/generate/video').pop();
+  assert.ok(genVidCall, 'Expected /api/generate/video call');
+  assert.equal(genVidCall.body.video_submode, 'shots');
+  assert.equal(genVidCall.body.shots.length, 1);
+  assert.deepEqual([...genVidCall.body.shots[0].ref], ['D:\\refs\\s1_a.png', 'D:\\refs\\s1_b.png']);
+  assert.equal(genVidCall.body.shots[0].first_frame, 'D:\\refs\\f0.png');
+  assert.equal(genVidCall.body.shots[0].frames, 97);
+  assert.equal(genVidCall.body.shots[0].chain, false);
+  assert.deepEqual([...genVidCall.body.ref_items], ['D:\\refs\\global.png']);
+
+  // 2. saveAsActiveStage invokes /api/media/save-as and handles fallback_download cleanly
+  ctx.activeStageItem = { kind: 'video', rel: 'demo.mp4', url: '/outputs/videos/demo.mp4', name: 'demo.mp4' };
+  ctx.fetch = async (url, opts) => {
+    const body = opts?.body ? JSON.parse(opts.body) : null;
+    fetches.push({ url, body });
+    if (url === '/api/media/save-as') {
+      return { ok: true, json: async () => ({ ok: false, fallback_download: true, download_url: '/api/media/download?url=%2Foutputs%2Fvideos%2Fdemo.mp4', name: 'demo.mp4' }) };
+    }
+    return prevFetch(url, opts);
+  };
+  await ctx.saveAsActiveStage();
+  const saveCall = fetches.filter(f => f.url === '/api/media/save-as').pop();
+  assert.ok(saveCall);
+  assert.equal(saveCall.body.kind, 'video');
+  assert.equal(saveCall.body.rel, 'demo.mp4');
+  ctx.fetch = prevFetch;
+
+  // 3. renderTopHardware displays #hwUnsupportedBanner when cc_supported is false
+  ctx.appStatus = {
+    env: {
+      doctor: { gpu_name: 'GeForce GTX 1080 Ti', gpu_cc: 61, cc_supported: false, vram_total_gb: 11 },
+      gpus: [],
+      cublas_ok: true,
+      ffmpeg_ok: true,
+      driver: { driver_ok: true },
+    },
+    models: {},
+  };
+  ctx.renderTopHardware();
+  assert.ok(!doc.getElementById('hwUnsupportedBanner').classList.contains('hidden'));
+  assert.ok(doc.getElementById('hwUnsupportedTxt').textContent.includes('GTX 1080 Ti'));
+  assert.ok(doc.getElementById('hwUnsupportedTxt').textContent.includes('sm_61'));
+
+  // 4. openImgMaskEditor guards missing canvas and opens modal when canvas exists
+  ctx.state.image.canvasUrl = '';
+  doc.getElementById('imgMaskEditorModal').classList.remove('open');
+  ctx.openImgMaskEditor();
+  assert.ok(!doc.getElementById('imgMaskEditorModal').classList.contains('open'));
+
+  ctx.state.image.canvasUrl = '/outputs/uploads/base.png';
+  ctx.Image = class { set src(v) { this._src = v; } };
+  ctx.openImgMaskEditor();
+  assert.ok(doc.getElementById('imgMaskEditorModal').classList.contains('open'));
 });
 
 

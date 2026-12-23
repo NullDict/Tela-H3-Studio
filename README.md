@@ -127,7 +127,7 @@ Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://g
 
 ## Requirements
 
-- **OS & GPU**: Windows 10 or 11, or Linux x86_64 (Public Beta), with an NVIDIA GPU (6 GB VRAM minimum). Prebuilt `tela` binaries target `sm_86`, `sm_89`, and `sm_120` (RTX 30, 40, and 50 series). Multi-GPU systems (e.g., RTX 40 + RTX 50) are supported via the built-in `--device` selector.
+- **OS & GPU**: Windows 10 or 11, or Linux x86_64 (Public Beta), with an NVIDIA GPU (6 GB VRAM minimum). Prebuilt `tela` binaries target `sm_86`, `sm_89`, and `sm_120` (RTX 30, 40, and 50 series); RTX 20 series (`sm_75`, Turing) requires a self-compiled `tela v0.5.20+` binary. **GTX 10 series (Pascal `sm_61`) and older GPUs are not supported.** Multi-GPU systems (e.g., RTX 40 + RTX 50) are supported via the built-in `--device` selector.
 - **Driver**: NVIDIA driver supporting CUDA 12.8+ (`572+` recommended on Windows).
 - **Disk Space**: 40 GB+ free space for models (4-bit Qwen3-VL & Viggle INT4 cut footprint roughly in half; existing ComfyUI models can be reused read-only via zero-space discovery in **Settings** / **Models**).
 - **System Memory**: On machines with 32 GB RAM or less, set a 45–65 GB Windows page file (or Linux swap) on SSD. Tela Studio reads real available commit memory (`/proc/meminfo` on Linux) and VRAM for live OOM protection.

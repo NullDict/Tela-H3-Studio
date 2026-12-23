@@ -515,6 +515,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "user_mode": "",
     "user_ui_mode": "beginner",  # beginner | pro
     "models_dir": "",
+    "tela_bin_dir": "",
     "extra_models_dirs": [],
     "gpu_device": 0,
     "vram_policy": "auto",  # auto | quality | speed | low_vram
@@ -583,6 +584,7 @@ def load_config() -> dict[str, Any]:
     cfg["ram_budget_mode"] = _normalize_ram_budget_mode(cfg.get("ram_budget_mode"))
     cfg["ram_budget_custom_gb"] = max(0.0, round(_safe_float(cfg.get("ram_budget_custom_gb"), 0.0), 1))
     cfg["spill_dir"] = str(cfg.get("spill_dir") or "").strip()
+    cfg["tela_bin_dir"] = str(cfg.get("tela_bin_dir") or "").strip().strip('"')
     cfg["text_quant"] = app_attr("_normalize_text_quant", _normalize_text_quant)(str(cfg.get("text_quant") or "auto"))
     cfg["text_int4"] = cfg["text_quant"] == "int4"
     cfg["preview_mode"] = app_attr("_normalize_preview_mode", _normalize_preview_mode)(cfg.get("preview_mode"))

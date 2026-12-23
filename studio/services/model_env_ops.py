@@ -1589,6 +1589,26 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
                 raise HTTPException(status_code=400, detail=f"无法创建或访问模型目录 {mdir}：{exc}") from exc
         app_attr("set_persistent_env_models", set_persistent_env_models)(str(mdir))
         cfg["models_dir"] = str(mdir)
+    if req.tela_bin_dir is not None:
+        from studio.core.context import apply_tela_bin_dir as _apply_tbd, resolve_tela_executable as _res_texe
+        raw_tbd = req.tela_bin_dir.strip().strip('"')
+        if raw_tbd:
+            tp = Path(raw_tbd)
+            if tp.is_file() and tp.name.lower() in ("tela.exe", "tela"):
+                tp = tp.parent
+            if not tp.is_dir() or not _res_texe(bin_dir=tp).is_file():
+                raise HTTPException(status_code=400, detail=f"该目录中未找到 tela 内核可执行文件：{tp}")
+            cfg["tela_bin_dir"] = str(tp)
+        else:
+            cfg["tela_bin_dir"] = ""
+        app_attr("apply_tela_bin_dir", _apply_tbd)(cfg["tela_bin_dir"])
+        caps_cache = app_attr("_CLI_CAPS_CACHE", None)
+        if isinstance(caps_cache, dict):
+            caps_cache.clear()
+        doc_cache = app_attr("_DOCTOR_CACHE", None)
+        if isinstance(doc_cache, dict):
+            doc_cache.clear()
+        inv_caches()
     if req.gpu_device is not None:
         cfg["gpu_device"] = max(0, int(req.gpu_device))
         inv_caches()

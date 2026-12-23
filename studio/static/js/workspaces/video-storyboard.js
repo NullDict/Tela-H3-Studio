@@ -154,8 +154,9 @@ export function renderShotCards() {
       ${canChainPrev ? `<button type="button" class="btn btn-sm" onclick="chainPrevShotLastFrame(${i})">接上镜尾帧</button>` : ''}
       ${clipBadge}
     </div>`;
-    const shotRefs = Array.isArray(sh.ref) ? sh.ref : (typeof sh.ref === 'string' && sh.ref.trim() ? [sh.ref.trim()] : []);
+    const shotRefs = Array.isArray(sh.ref) ? sh.ref.filter(Boolean) : (typeof sh.ref === 'string' && sh.ref.trim() ? [sh.ref.trim()] : []);
     const shotRefMetas = Array.isArray(sh.refMeta) ? sh.refMeta : [];
+    const shotRefCountBadge = shotRefs.length ? `<span class="badge b-blue mono" data-i18n-skip>ref ×${shotRefs.length}</span>` : '';
     const shotRefStripHtml = `<div class="shot-ref-strip">
       <button type="button" class="btn btn-sm" onclick="pickFile('shotRef:${i}')">+ 本镜参考图</button>
       ${shotRefs.map((rp, rIdx) => {
@@ -168,7 +169,7 @@ export function renderShotCards() {
 
     return `<div class="shot-card">
       <div class="shot-card-hd">
-        <span class="shot-idx"><span>镜头</span><span class="mono" data-i18n-skip>${i + 1}</span></span>
+        <span class="shot-idx"><span>镜头</span><span class="mono" data-i18n-skip>${i + 1}</span>${shotRefCountBadge}</span>
         <div style="display:flex;gap:8px;align-items:center;">
           <label style="font-weight:400;display:flex;align-items:center;gap:4px;"><input type="number" class="mono shot-sec-inp" value="${sh.seconds ?? 5}" min="1" max="30" step="0.5" style="width:54px;padding:3px 5px;" oninput="syncShotField(${i},'seconds',this.value)" />s</label>
           ${hdCtrl}
@@ -220,23 +221,50 @@ export async function renderSingleShot(idx) {
   const fPath = String(sh.first_frame || (idx === 0 ? state.video.firstPath : '') || '').trim();
   const lPath = String(sh.last_frame || '').trim();
   const shotRms = Array.isArray(sh.refmod) ? sh.refmod : (sh.refmod ? [String(sh.refmod)] : []);
-  if (!(sh.prompt || '').trim() && !fPath && !lPath && !shotRms.length) {
+  const shotRefs = Array.isArray(sh.ref) ? sh.ref.filter(Boolean) : (typeof sh.ref === 'string' && sh.ref.trim() ? [sh.ref.trim()] : []);
+  if (!(sh.prompt || '').trim() && !fPath && !lPath && !shotRms.length && !shotRefs.length) {
     return toast(`请先填写第 ${idx + 1} 镜的提示词或上传首尾帧`);
   }
   const prevSub = state.video.submode;
   const basePayload = invokeAction('buildTaskPayload', true);
-  const targetSub = (sm !== 'refmod' && (fPath || lPath)) ? 'fl2va' : 'standard';
+  const globalRefs = Array.isArray(basePayload.ref_items) ? basePayload.ref_items.filter(Boolean) : [];
+  const useSingleShotsMode = shotRefs.length > 0 || globalRefs.length > 0;
+  const targetSub = useSingleShotsMode ? 'shots' : ((sm !== 'refmod' && (fPath || lPath)) ? 'fl2va' : 'standard');
   const mergedRefmods = sm === 'refmod' ? _normalizeRefmodItems([...(basePayload.refmods || []), ...shotRms]) : [];
+  const singleShotCopy = {
+    prompt: String(sh.prompt || '').trim(),
+    seconds: Number(sh.seconds) || 5,
+    chain: false,
+  };
+  if (sh.frames != null && String(sh.frames).trim() !== '') singleShotCopy.frames = Math.round(Number(sh.frames));
+  if (sh.seed != null && String(sh.seed).trim() !== '') singleShotCopy.seed = Math.round(Number(sh.seed));
+  if (sh.cfg != null && String(sh.cfg).trim() !== '') singleShotCopy.cfg = Number(sh.cfg);
+  if (String(sh.prompt_neg || '').trim()) singleShotCopy.prompt_neg = String(sh.prompt_neg);
+  if (sh.lora) singleShotCopy.lora = String(sh.lora);
+  if (sh.sampler) singleShotCopy.sampler = String(sh.sampler);
+  if (sh.steps != null && String(sh.steps).trim() !== '') singleShotCopy.steps = Math.round(Number(sh.steps));
+  if (sh.knots) singleShotCopy.knots = String(sh.knots);
+  if (sh.shift) singleShotCopy.shift = String(sh.shift);
+  if (shotRefs.length) singleShotCopy.ref = [...shotRefs];
+  if (sm === 'refmod') {
+    if (shotRms.length) singleShotCopy.refmod = [...shotRms];
+  } else {
+    if (fPath) singleShotCopy.first_frame = fPath;
+    if (lPath) singleShotCopy.last_frame = lPath;
+  }
   const shotPayload = {
     ...basePayload,
     video_submode: targetSub,
-    prompt: String(sh.prompt || '').trim(),
+    prompt: targetSub === 'shots' ? '' : String(sh.prompt || '').trim(),
     seconds: Number(sh.seconds) || 5,
+    frames: (sh.frames != null && String(sh.frames).trim() !== '') ? Math.round(Number(sh.frames)) : basePayload.frames,
     first_frame: targetSub === 'fl2va' ? fPath : '',
     last_frame: targetSub === 'fl2va' ? lPath : '',
     ref_image: (targetSub === 'standard' && fPath) ? fPath : '',
+    ref_items: targetSub === 'shots' ? globalRefs : [],
     refmods: mergedRefmods,
-    shots: [],
+    shots: targetSub === 'shots' ? [singleShotCopy] : [],
+    shots_follow_first: false,
     shots_split_export: false,
     batch_count: 1,
     checkpoint: (basePayload.checkpoint && basePayload.checkpoint !== 'auto') ? basePayload.checkpoint : 'auto',

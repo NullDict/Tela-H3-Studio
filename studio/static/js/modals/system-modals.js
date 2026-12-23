@@ -1019,6 +1019,7 @@ export function captureSettingsSnapshot() {
   const g = id => document.getElementById(id);
   return JSON.stringify({
     models_dir: String(g('cfgModelsDir')?.value || '').trim(),
+    tela_bin_dir: String(g('cfgTelaBinDir')?.value || '').trim(),
     comfyui_fallback: g('cfgComfyFallback')?.checked !== false,
     download_source: normalizeModelDownloadSource(g('cfgDownloadSource')?.value || 'auto'),
     gpu_device: String(g('cfgGpuSel')?.value || '0'),
@@ -1052,6 +1053,8 @@ export function fillSettingsModal() {
   const c = store.appStatus?.config || {};
   const env = store.appStatus?.env || {};
   document.getElementById('cfgModelsDir').value = c.models_dir || '';
+  const tbEl = document.getElementById('cfgTelaBinDir'); if (tbEl) tbEl.value = c.tela_bin_dir || '';
+  const tbSt = document.getElementById('cfgTelaBinStatus'); if (tbSt) tbSt.textContent = env.effective_tela_exe ? `当前：${env.effective_tela_exe}${env.doctor?.tela_version ? ` (v${env.doctor.tela_version})` : ''}` : '';
   document.getElementById('cfgVramPolicy').value = c.vram_policy || 'auto';
   const tqEl = document.getElementById('cfgTextQuant');
   if (tqEl) tqEl.value = c.text_quant || (c.text_int4 ? 'int4' : 'auto');
@@ -1103,7 +1106,7 @@ export function fillSettingsModal() {
   const aboutVerEl = document.getElementById('aboutVerLine');
   if (aboutVerEl) {
     const stVer = store.appStatus?.version || '0.5.5';
-    const bestTela = store.appStatus?.update?.tela_compat?.best_version || store.updateInfo?.tela_compat?.best_version || '0.5.24';
+    const bestTela = store.appStatus?.update?.tela_compat?.best_version || store.updateInfo?.tela_compat?.best_version || '0.5.26';
     aboutVerEl.textContent = `Tela Studio v${stVer} · Best Engine: tela v${bestTela}`;
   }
   globalThis.syncOfficialAndIntegrityUi?.(store.appStatus);
@@ -1286,6 +1289,7 @@ export async function saveSettings(opts = {}) {
     const mcpPortRaw = Number(document.getElementById('cfgMcpPort')?.value || 0);
     const payload = {
       models_dir: document.getElementById('cfgModelsDir').value.trim(),
+      tela_bin_dir: (document.getElementById('cfgTelaBinDir')?.value || '').trim(),
       gpu_device: Math.max(0, Number(document.getElementById('cfgGpuSel')?.value || 0)),
       vram_policy: document.getElementById('cfgVramPolicy').value,
       vram_budget_mode: store.cfgVramBudgetMode,

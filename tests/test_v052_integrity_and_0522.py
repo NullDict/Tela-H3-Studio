@@ -451,7 +451,7 @@ class LicenseAndIntegrityGuardTests(unittest.TestCase):
 class Tela0522EngineAdaptationTests(unittest.TestCase):
     def test_v0522_capabilities_and_cli_probe(self):
         self.assertEqual(studio_app.STUDIO_VERSION, "0.5.7")
-        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.25")
+        self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.26")
 
         caps_21 = studio_app.compute_tela_capabilities("0.5.21", probe_cli=False)
         caps_22 = studio_app.compute_tela_capabilities("0.5.22", probe_cli=False)

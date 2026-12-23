@@ -621,17 +621,40 @@ def _run_tela_cmd_with_relayvsr_chunking(
     *,
     tasks: Any,
     runtime_env: dict[str, str],
+    tela_caps: dict[str, Any] | None = None,
+    chunk_mode: str = "auto",
+    chunk_sec_override: float = 0.0,
+    overlap_frames: int = 0,
 ) -> int:
-    """Runs a Tela CLI command, auto-chunking long RelayVSR videos (>45s) into 30s segments with lossless concat."""
+    """Runs a Tela CLI command; uses native O(1) RelayVSR streaming on tela>=0.5.26 or FFmpeg chunking fallback/custom."""
     is_relay, in_idx, out_idx = _locate_relayvsr_io_indices(cmd)
     if not is_relay or tasks is None:
         return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
 
+    mode_low = (chunk_mode or "auto").strip().lower()
+    if mode_low not in ("auto", "custom", "off"):
+        mode_low = "auto"
     raw_chunk_env = os.environ.get("TELA_RELAYVSR_CHUNK_SEC", "").strip()
-    try:
-        chunk_sec = float(raw_chunk_env) if raw_chunk_env else _RELAYVSR_DEFAULT_CHUNK_SEC
-    except ValueError:
-        chunk_sec = _RELAYVSR_DEFAULT_CHUNK_SEC
+    if mode_low == "off":
+        return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+    streaming_native = bool((tela_caps or {}).get("relayvsr_streaming", False))
+    if mode_low == "auto" and not raw_chunk_env and streaming_native:
+        tasks.log("检测到 tela v0.5.26+ 原生 O(1) 流式 RelayVSR，已启用单遍直通（免切片无缝拼接）。")
+        return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+    if mode_low == "custom":
+        try:
+            chunk_sec = max(5.0, min(300.0, float(chunk_sec_override or _RELAYVSR_DEFAULT_CHUNK_SEC)))
+        except (TypeError, ValueError):
+            chunk_sec = _RELAYVSR_DEFAULT_CHUNK_SEC
+        ov_frames = max(0, min(24, int(overlap_frames or 0)))
+    else:
+        try:
+            chunk_sec = float(raw_chunk_env) if raw_chunk_env else _RELAYVSR_DEFAULT_CHUNK_SEC
+        except ValueError:
+            chunk_sec = _RELAYVSR_DEFAULT_CHUNK_SEC
+        ov_frames = max(0, min(24, int(overlap_frames or 0)))
     if chunk_sec <= 0:
         return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
 
@@ -642,7 +665,8 @@ def _run_tela_cmd_with_relayvsr_chunking(
 
     meta = app_attr("probe_media_file", probe_media_file)(in_path)
     dur = float(meta.get("duration") or 0.0)
-    threshold = max(_RELAYVSR_AUTO_CHUNK_THRESHOLD_SEC, chunk_sec * 1.35)
+    fps = float(meta.get("fps") or 0.0) or 24.0
+    threshold = chunk_sec * 1.05 if mode_low == "custom" else max(_RELAYVSR_AUTO_CHUNK_THRESHOLD_SEC, chunk_sec * 1.35)
     if dur <= threshold:
         return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
 
@@ -653,31 +677,66 @@ def _run_tela_cmd_with_relayvsr_chunking(
     chunk_dir = _safe_tela_io_dir() / f"relay_seg_{secrets.token_hex(4)}"
     try:
         chunk_dir.mkdir(parents=True, exist_ok=True)
-        seg_pattern = str(chunk_dir / "seg_%03d.mp4")
         subproc_kw: dict[str, Any] = {"creationflags": no_window_flags()} if os.name == "nt" else {}
-        split_res = subprocess.run(
-            [
-                ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
-                "-i", str(in_path),
-                "-map", "0:v:0", "-an",
-                "-c:v", "libx264", "-crf", "12", "-preset", "ultrafast",
-                "-f", "segment", "-segment_time", f"{chunk_sec:g}",
-                "-reset_timestamps", "1",
-                seg_pattern,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=600,
-            **subproc_kw,
-        )
-        segments = sorted(chunk_dir.glob("seg_*.mp4"))
-        if split_res.returncode != 0 or len(segments) < 2:
+        segments: list[Path] = []
+        trim_leading_frames: list[int] = []
+        if ov_frames > 0:
+            ov_sec = ov_frames / max(fps, 1.0)
+            seg_idx = 0
+            cur_start = 0.0
+            while cur_start < dur - 0.05:
+                lead_ov = 0 if seg_idx == 0 else ov_frames
+                extract_start = max(0.0, cur_start - (ov_sec if seg_idx > 0 else 0.0))
+                seg_end = min(dur, cur_start + chunk_sec)
+                seg_len = max(0.1, seg_end - extract_start)
+                seg_p = chunk_dir / f"seg_{seg_idx:03d}.mp4"
+                split_res = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-ss", f"{extract_start:.6f}", "-t", f"{seg_len:.6f}",
+                        "-i", str(in_path),
+                        "-map", "0:v:0", "-an",
+                        "-c:v", "libx264", "-crf", "12", "-preset", "ultrafast",
+                        str(seg_p),
+                    ],
+                    capture_output=True, text=True, timeout=600, **subproc_kw,
+                )
+                if split_res.returncode != 0 or not seg_p.is_file():
+                    return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+                segments.append(seg_p)
+                trim_leading_frames.append(lead_ov)
+                cur_start += chunk_sec
+                seg_idx += 1
+        else:
+            seg_pattern = str(chunk_dir / "seg_%03d.mp4")
+            split_res = subprocess.run(
+                [
+                    ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", str(in_path),
+                    "-map", "0:v:0", "-an",
+                    "-c:v", "libx264", "-crf", "12", "-preset", "ultrafast",
+                    "-f", "segment", "-segment_time", f"{chunk_sec:g}",
+                    "-reset_timestamps", "1",
+                    seg_pattern,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=600,
+                **subproc_kw,
+            )
+            segments = sorted(chunk_dir.glob("seg_*.mp4"))
+            trim_leading_frames = [0] * len(segments)
+            if split_res.returncode != 0 or len(segments) < 2:
+                return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
+
+        if len(segments) < 2:
             return tasks.run_cmd(cmd, env=runtime_env, capture_tela_hud=True)
 
         total = len(segments)
-        tasks.log(f"检测到长视频（{dur:.1f}s），RelayVSR 自动启用分段超分（共 {total} 段，每段约 {chunk_sec:g}s，防爆显存/内存）...")
+        ov_note = f"，重叠 {ov_frames} 帧" if ov_frames > 0 else ""
+        tasks.log(f"检测到长视频（{dur:.1f}s），RelayVSR 启用分段超分（共 {total} 段，每段约 {chunk_sec:g}s{ov_note}）...")
         upscaled_parts: list[Path] = []
-        for idx, seg_p in enumerate(segments, 1):
+        for idx, (seg_p, lead_trim) in enumerate(zip(segments, trim_leading_frames), 1):
             up_p = chunk_dir / f"up_{idx - 1:03d}.mp4"
             seg_cmd = list(cmd)
             seg_cmd[in_idx] = str(seg_p)
@@ -686,7 +745,24 @@ def _run_tela_cmd_with_relayvsr_chunking(
             rc = tasks.run_cmd(seg_cmd, env=runtime_env, capture_tela_hud=True)
             if rc != 0 or not up_p.is_file():
                 return rc if rc != 0 else 1
-            upscaled_parts.append(up_p)
+            if lead_trim > 0:
+                trimmed_p = chunk_dir / f"up_trim_{idx - 1:03d}.mp4"
+                trim_res = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+                        "-i", str(up_p),
+                        "-vf", f"select=gte(n\\,{lead_trim}),setpts=PTS-STARTPTS",
+                        "-an",
+                        "-c:v", "libx264", "-crf", "14", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                        str(trimmed_p),
+                    ],
+                    capture_output=True, text=True, timeout=600, **subproc_kw,
+                )
+                if trim_res.returncode != 0 or not trimmed_p.is_file():
+                    return 1
+                upscaled_parts.append(trimmed_p)
+            else:
+                upscaled_parts.append(up_p)
 
         concat_list = chunk_dir / "concat.txt"
         concat_lines = [f"file '{str(p).replace(chr(39), chr(39) + chr(92) + chr(39) + chr(39))}'" for p in upscaled_parts]
@@ -723,11 +799,25 @@ def _execute_planned_tela_cmds(
     *,
     stage1_log: str = "",
     stage2_log: str = "",
+    tela_caps: dict[str, Any] | None = None,
+    relayvsr_chunk_mode: str = "auto",
+    relayvsr_chunk_sec: float = 0.0,
+    relayvsr_chunk_overlap_frames: int = 0,
 ) -> int:
     """Execute 1-stage, dual-pass (`dual_pass_cmd`), or 2-stage (`post_upscale_cmd`) Tela commands."""
     _enforce_worker_integrity()
     tasks = app_attr("TASKS", None)
     runtime_env = app_attr("_tela_runtime_env", _tela_runtime_env)(cfg)
+    if tela_caps is None:
+        from studio.core.hardware_doctor import compute_tela_capabilities as _comp_caps, get_tela_version as _gtv
+        eff_ver = str((plan.get("effective") or {}).get("tela_version") or _gtv() or "")
+        tela_caps = _comp_caps(eff_ver, probe_cli=False)
+    chunk_kw = {
+        "tela_caps": tela_caps,
+        "chunk_mode": relayvsr_chunk_mode,
+        "chunk_sec_override": relayvsr_chunk_sec,
+        "overlap_frames": relayvsr_chunk_overlap_frames,
+    }
     dual_pass_cmd = plan.get("dual_pass_cmd") or []
     dual_pass_latent_p = (
         Path(plan["dual_pass_latent_path"])
@@ -752,7 +842,7 @@ def _execute_planned_tela_cmds(
                     tasks.log(
                         f"▶ [双采阶段 2/2] 一采完成，正在从潜空间续采（{eff_dp.get('dual_pass_sampler') or 'euler'} · Spark={eff_dp.get('dual_pass_spark_mode') or 'off'}）..."
                     )
-                rc = _run_tela_cmd_with_relayvsr_chunking(dual_pass_cmd, tasks=tasks, runtime_env=runtime_env)
+                rc = _run_tela_cmd_with_relayvsr_chunking(dual_pass_cmd, tasks=tasks, runtime_env=runtime_env, **chunk_kw)
             elif rc == 0 and tasks is not None:
                 rc = -1
                 tasks.log(f"✗ 双采阶段 1 未生成预期潜空间文件：{dual_pass_latent_p.name}")
@@ -763,7 +853,7 @@ def _execute_planned_tela_cmds(
             if rc == 0 and stage2_tmp_p.is_file():
                 if stage2_log and tasks is not None:
                     tasks.log(stage2_log)
-                rc = _run_tela_cmd_with_relayvsr_chunking(post_upscale_cmd, tasks=tasks, runtime_env=runtime_env)
+                rc = _run_tela_cmd_with_relayvsr_chunking(post_upscale_cmd, tasks=tasks, runtime_env=runtime_env, **chunk_kw)
                 if rc != 0 and stage2_tmp_p.is_file():
                     preserved_stage1_p = _preserve_stage1_artifact(stage2_tmp_p, out_path)
                     plan["_preserved_stage1_path"] = str(preserved_stage1_p)
@@ -772,7 +862,7 @@ def _execute_planned_tela_cmds(
                             f"⚠ 阶段 2 像素超分失败，已保留阶段 1 已完成视频：{preserved_stage1_p.name}（可直接拖入「高清超分」重试，无需重跑前段）"
                         )
         else:
-            rc = _run_tela_cmd_with_relayvsr_chunking(plan["cmd"], tasks=tasks, runtime_env=runtime_env)
+            rc = _run_tela_cmd_with_relayvsr_chunking(plan["cmd"], tasks=tasks, runtime_env=runtime_env, **chunk_kw)
         if rc == 0:
             _finalize_render_out_path(tela_out_path, out_path, is_staged)
     finally:
@@ -851,7 +941,17 @@ def _worker_gen_image(
             tasks.log(f"执行超清生图 ({size}, 底座: {final_ckpt}, 参考图={len(refs)}) ...")
         tasks.log(f"实际随机种子：{actual_seed}" if orig_seed < 0 else f"固定种子：{actual_seed}")
 
-    rc = _execute_planned_tela_cmds(plan, cfg, tela_out_path, out_path, is_staged)
+    rc = _execute_planned_tela_cmds(
+        plan,
+        cfg,
+        tela_out_path,
+        out_path,
+        is_staged,
+        tela_caps=doc.get("tela_caps") if isinstance(doc, dict) else None,
+        relayvsr_chunk_mode=str(getattr(req, "relayvsr_chunk_mode", "auto") or "auto"),
+        relayvsr_chunk_sec=float(getattr(req, "relayvsr_chunk_sec", 30.0) or 30.0),
+        relayvsr_chunk_overlap_frames=int(getattr(req, "relayvsr_chunk_overlap_frames", 0) or 0),
+    )
     if rc != 0 or not out_path.is_file():
         err = tasks.last_tela_error() if tasks is not None else ""
         raise RuntimeError(f"生图失败：{err or '请点击上方日志查看详情'}")
@@ -1826,7 +1926,17 @@ def _worker_gen_upscale(
         if not is_relay:
             tasks.log(f"实际随机种子：{actual_seed}" if orig_seed < 0 else f"固定种子：{actual_seed}")
 
-    rc = _execute_planned_tela_cmds(plan, cfg, tela_out_path, out_path, is_staged)
+    rc = _execute_planned_tela_cmds(
+        plan,
+        cfg,
+        tela_out_path,
+        out_path,
+        is_staged,
+        tela_caps=doc.get("tela_caps") if isinstance(doc, dict) else None,
+        relayvsr_chunk_mode=str(getattr(req, "relayvsr_chunk_mode", "auto") or "auto"),
+        relayvsr_chunk_sec=float(getattr(req, "relayvsr_chunk_sec", 30.0) or 30.0),
+        relayvsr_chunk_overlap_frames=int(getattr(req, "relayvsr_chunk_overlap_frames", 0) or 0),
+    )
     if rc != 0 or not out_path.is_file():
         err = tasks.last_tela_error() if tasks is not None else ""
         raise RuntimeError(f"高清超分失败：{err or '请点击上方日志查看详情'}")

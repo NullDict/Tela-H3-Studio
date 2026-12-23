@@ -26,7 +26,7 @@ import requests
 
 STUDIO_VERSION = "0.5.7"
 RECOMMENDED_TELA_VERSION = "0.5.1"
-BEST_TELA_VERSION = "0.5.25"
+BEST_TELA_VERSION = "0.5.26"
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
 from studio.i18n import message, request_language
@@ -87,6 +87,9 @@ from studio.services import *  # noqa: F403
 from studio.routes import *  # noqa: F403
 
 DEFAULT_CONTEXT.ensure_runtime_dirs()
+_startup_cfg = load_config()
+if _startup_cfg.get("tela_bin_dir"):
+    apply_tela_bin_dir(_startup_cfg.get("tela_bin_dir", ""))
 
 # ==============================================================================
 # Global Task Runner, Queue Controller, MCP Server & FastAPI App Factory
