@@ -6,6 +6,40 @@ All notable changes to **Tela Studio** are documented in this file.
 
 ---
 
+## v0.5.8 (2026-12-23)
+
+### Native Video Outpaint (ReFrame), Dual-Pass Handoff & Preset Workshop
+- **Clean-Room Video Outpaint (ReFrame) & Local Erase/Replace Rescue**:
+  - Added a dedicated **ReFrame** workspace supporting multi-aspect outpainting (16:9 / 9:16 / 1:1 / 21:9, etc.), free canvas offsets, local mask erase/replace rescue, automatic 32px alignment, and on-demand `H3-ReFrame` LoRA downloads via ModelScope / HuggingFace.
+- **Same-Resolution Dual-Pass Handoff**:
+  - Added native same-resolution handoff from Pass 1 (`--stop-after-step`) into Pass 2 (`--canvas` + `--resume-step`), and wired ReFrame hooks & preset import/export enhancements into Preset Workshop.
+
+### Multi-Image AI Prompt Expansion Fix & `tela v0.5.26` Adaptation
+- **Full-Stack Multi-Image AI Expansion Fix**:
+  - Fixed AI prompt expansion reading only Reference Image 1 across all 8 local AI Agents (Antigravity / Claude / Codex / Gemini / Qwen / DeepSeek / Ollama / LM Studio), OpenAI-compatible APIs, and Infinite Canvas, so every reference image plus first/last frames participate together.
+- **`sfumato-ai/tela v0.5.26` Baseline & Manual Kernel Directory (`tela_bin_dir`)**:
+  - Updated `BEST_TELA_VERSION` to `"0.5.26"`; added a Settings control to manually point Studio at a custom local `tela` folder (with native folder browse, reset to built-in `bin/`, and hot-reload that preserves built-in FFmpeg discovery).
+
+### Unified Native Save As & Reveal File
+- **Stage, Lightbox & History Save/Reveal**:
+  - Connected Stage (Video / Image / Swap / ReFrame), Beginner Lightbox, and Task History to native OS **Save As** (`/api/media/save-as`) and file-manager **Reveal** (`/api/media/reveal`) dialogs, with automatic browser attachment download fallback (`/api/media/download`) for LAN/headless sessions and fixed URL encoding for filenames containing `#` or spaces.
+
+### Community Issue Fixes & Frontend Slimming
+- **Storyboard Single-Shot Reference Preservation ([Issue #99](https://github.com/panxxpan/Tela-H3-Studio/issues/99), thanks [@LQRIDGE](https://github.com/LQRIDGE))**:
+  - Fixed single-shot Storyboard rendering dropping per-shot references (`sh.ref`) and global references (`shotsRefs`), and added `ref ×N` badges on shot cards.
+- **RelayVSR Native `O(1)` Streaming Bypass & Chunk Controls ([Issue #97](https://github.com/panxxpan/Tela-H3-Studio/issues/97), thanks [@Ehustein](https://github.com/Ehustein))**:
+  - Automatically routes RelayVSR directly through native `O(1)` streaming on `tela >= 0.5.26` (zero seam flicker), and adds chunk mode (`auto` / `custom` / `off`), chunk duration, and `0–24` overlap frame trimming controls.
+- **Visual Inpaint Mask Brush Editor ([Issue #60](https://github.com/panxxpan/Tela-H3-Studio/issues/60), thanks [@aije](https://github.com/aije))**:
+  - Added an interactive brush / rectangle / eraser / undo / invert / clear / upload mask editor modal for Image Inpaint mode.
+- **4-bit Text Guard Message Fix & Host RAM Risk Warning ([Issue #96](https://github.com/panxxpan/Tela-H3-Studio/issues/96), thanks [@gensou747](https://github.com/gensou747))**:
+  - Fixed `commit_tight` erroneously suggesting `text=int4` when 4-bit text encoding is already enabled, and added a preflight warning when custom host RAM budgets approach physical RAM (Windows TDR risk).
+- **GTX 10 / Pascal `sm_61` Unsupported Banner ([Issue #98](https://github.com/panxxpan/Tela-H3-Studio/issues/98), thanks [@Douglas198196](https://github.com/Douglas198196))**:
+  - Added a prominent top-bar banner for unsupported legacy GPUs (GTX 10 / Pascal `sm_61`) and explicit requirements notes in English and Chinese docs.
+- **18-Module Frontend Split & Upstream Notice Files**:
+  - Split `video-storyboard.js`, `task-drawer.js`, and `preset-workshop-io.js` keeping all 18 frontend modules under 1,800 lines, and added `LICENSE.LGPL-2.1` and `THIRD_PARTY_NOTICES.txt`.
+
+---
+
 ## v0.5.7 (2026-12-20)
 
 ### Experimental Preset Center & Guided Beginner Mode Redesign

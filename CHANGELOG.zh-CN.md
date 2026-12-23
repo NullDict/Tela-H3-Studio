@@ -6,6 +6,40 @@
 
 ---
 
+## v0.5.8（2026-12-23）
+
+### 原生视频扩画（ReFrame）、双阶段无缝接力与预设工坊增强
+- **原生视频扩画（ReFrame）与局部擦除/替换救场**：
+  - Clean-Room 新增「视频扩画」工作区，支持 16:9 / 9:16 / 1:1 / 21:9 等多画幅外扩、自由偏移、局部涂抹擦除/替换救场与自动 32 像素对齐，并支持通过 ModelScope / HuggingFace 按需拉取 `H3-ReFrame` LoRA。
+- **同分辨率双阶段无缝接力（Dual-Pass Handoff）**：
+  - 支持一采按 `--stop-after-step` 提前交棒、二采通过 `--canvas` + `--resume-step` 同分辨率原生接力精修；预设工坊同步补齐导出/导入与 ReFrame 挂载支持。
+
+### 多参考图 AI 扩写修复与 `tela v0.5.26` 引擎适配
+- **多参考图 AI 扩写全链路修复**：
+  - 修复 AI 提示词扩写仅读取参考图 1 的问题，完整打通本地 8 款 AI Agent（Antigravity / Claude / Codex / Gemini / Qwen / DeepSeek / Ollama / LM Studio）、OpenAI 兼容 API 与无限画布，支持全部参考图与首/尾帧多图协同看图扩写。
+- **升级适配 `sfumato-ai/tela v0.5.26` & 手动指定内核目录（`tela_bin_dir`）**：
+  - `BEST_TELA_VERSION` 同步至 `0.5.26`；设置弹窗新增手动指定本地 `tela` 内核目录（支持浏览与一键恢复内置 `bin/`，热重载不破坏内置 FFmpeg 探测）。
+
+### 原生「另存为」与「定位文件」全端统一
+- **下载体验重构**：
+  - 舞台（视频 / 图片 / 换人 / 扩画）、新手灯箱与任务历史统一接入系统原生「另存为」弹窗（`/api/media/save-as`）与文件管理器「定位文件」（`/api/media/reveal`）；局域网 / 无头环境自动回落为浏览器附件下载（`/api/media/download`），并修复含 `#` / 空格文件名的 URL 编码截断问题。
+
+### 社区 Issue 集中修复与前端架构瘦身
+- **故事板单镜渲染保留参考图（[Issue #99](https://github.com/panxxpan/Tela-H3-Studio/issues/99)，感谢 [@LQRIDGE](https://github.com/LQRIDGE)）**：
+  - 修复单镜渲染时丢失单镜参考图（`sh.ref`）与全局参考素材（`shotsRefs`）的问题，并在分镜卡片展示 `ref ×N` 徽标。
+- **RelayVSR 原生 `O(1)` 流式超分直通与分段控制（[Issue #97](https://github.com/panxxpan/Tela-H3-Studio/issues/97)，感谢 [@Ehustein](https://github.com/Ehustein)）**：
+  - 在 `tela >= 0.5.26` 上默认直通 RelayVSR 原生 `O(1)` 帧级流式超分（零接缝闪烁）；同时新增超分分段模式（自动 / 自定义分段 / 关闭）、分段时长与 `0–24` 重叠帧裁剪控制。
+- **生图重绘可视化遮罩画笔编辑器（[Issue #60](https://github.com/panxxpan/Tela-H3-Studio/issues/60)，感谢 [@aije](https://github.com/aije)）**：
+  - 高清生图「重绘」模式新增交互式遮罩画笔编辑器，支持画笔、矩形框选、橡皮擦、撤销、反选、清空与上传原图同步。
+- **4-bit 文本编码提示修正与物理内存风险预警（[Issue #96](https://github.com/panxxpan/Tela-H3-Studio/issues/96)，感谢 [@gensou747](https://github.com/gensou747)）**：
+  - 修复已启用 `text=int4` 时仍误提示“开启 text=int4”的文案问题，并新增主机物理内存接近极限 / Windows TDR 风险预检警告。
+- **GTX 10 / Pascal `sm_61` 不兼容提示（[Issue #98](https://github.com/panxxpan/Tela-H3-Studio/issues/98)，感谢 [@Douglas198196](https://github.com/Douglas198196)）**：
+  - 顶栏新增老卡架构不兼容显眼横幅，并在中英文 README 明确写出硬件门槛。
+- **前端 18 模块结构瘦身与许可证补全**：
+  - 拆分 `video-storyboard.js`、`task-drawer.js`、`preset-workshop-io.js`，全部 18 个前端模块严格控制在 1800 行内；新增 `LICENSE.LGPL-2.1` 与 `THIRD_PARTY_NOTICES.txt` 跟随上游声明。
+
+---
+
 ## v0.5.7（2026-12-20）
 
 ### 配置中心（实验模式）与引导式新手工作台重构

@@ -1605,7 +1605,7 @@
   "action.close": "Close",
   "console.started": "Started",
   "console.keep_open": "Keep this background window open; close the browser to exit",
-  "bootstrap.title": "Tela Studio · MiniMax-H3 Workbench v0.5.7",
+  "bootstrap.title": "Tela Studio · MiniMax-H3 Workbench v0.5.8",
   "bootstrap.python_missing": "[Setup] Python 3.9+ not found. Downloading official portable Python 3.12 (11MB) from the Huawei mirror...",
   "bootstrap.download_source": "  -> Download source: {0}",
   "bootstrap.fallback": "  -> Switching to fallback source...",
