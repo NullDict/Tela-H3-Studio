@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from studio import app as studio_app
@@ -401,6 +402,190 @@ class LocalAiAgentTests(unittest.TestCase):
                     self.assertEqual(r_ana.status_code, 200, r_ana.text)
                     self.assertEqual(r_ana.json()["model"], "Claude Code (sonnet)")
                     self.assertEqual(r_ana.json()["role_desc"], "young woman in blue jacket")
+
+    def test_cli_meta_error_and_non_h3_reply_blocked_without_clobbering_prompt(self):
+        fake_agent = {"id": "antigravity", "name": "Antigravity (agy)", "kind": "cli", "path": "C:/bin/agy.EXE"}
+        meta_msg = (
+            "No instructions were received from `stdin` (and the workspace directory is empty). "
+            "Please provide the instructions you would like me to follow."
+        )
+        fake_stdout = json.dumps({"response": meta_msg})
+        fake_proc = SimpleNamespace(returncode=0, stdout=fake_stdout, stderr="")
+        with patch.object(la, "resolve_local_ai_agent", return_value=fake_agent), \
+             patch.object(la, "_run_cli_subprocess", return_value=fake_proc):
+            with self.assertRaises(HTTPException) as ctx:
+                la.run_local_agent_chat(
+                    {"llm_provider": "local_agent", "llm_local_agent": "antigravity"},
+                    messages=[{"role": "user", "content": "雪纳瑞在雪中奔跑"}],
+                )
+        self.assertEqual(ctx.exception.status_code, 502)
+        self.assertIn("未收到有效写词指令", str(ctx.exception.detail))
+
+        # Even if a downstream LLM / agent returns plain refusal text without any H3 section header,
+        # /api/polish-prompt must return 502 instead of 200 so the UI never overwrites the user's draft.
+        client = TestClient(studio_app.app)
+        with TemporaryDirectory() as td:
+            cfg_file = Path(td) / "studio_config.json"
+            cfg_file.write_text(
+                json.dumps({"llm_provider": "local_agent", "llm_local_agent": "antigravity"}),
+                encoding="utf-8",
+            )
+            with patch.object(studio_app, "CONFIG_FILE", cfg_file), \
+                 patch.object(studio_app, "local_agent_configured", return_value=True), \
+                 patch.object(studio_app, "run_local_agent_chat", return_value=("I cannot assist with that request.", "Antigravity (agy)")):
+                r_bad = client.post("/api/polish-prompt", json={"mode": "video_base", "raw_text": "雪纳瑞在雪中奔跑", "seconds": 5})
+        self.assertEqual(r_bad.status_code, 502, r_bad.text)
+        self.assertIn("未覆盖", r_bad.text)
+
+    def test_multi_image_manifest_and_inline_markers_across_cli_agents(self):
+        multi_msgs = [
+            {"role": "system", "content": "Follow all references."},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Write a multi-ref prompt."},
+                    {"type": "text", "text": "<Picture 1>:"},
+                    {"type": "image_url", "image_url": {"url": _TINY_PNG_URI}},
+                    {"type": "text", "text": "<Picture 2>:"},
+                    {"type": "image_url", "image_url": {"url": _TINY_PNG_URI}},
+                    {"type": "text", "text": "<Picture 3>:"},
+                    {"type": "image_url", "image_url": {"url": _TINY_PNG_URI}},
+                ],
+            },
+        ]
+
+        # 1. antigravity: writes prompt.txt with manifest + inline markers, and -p enumerates all 3 filenames
+        agy_agent = {"id": "antigravity", "name": "Antigravity (agy)", "kind": "cli", "path": r"C:\fake\agy.exe", "available": True, "models": [], "default_model": ""}
+        agy_seen: dict = {}
+
+        def fake_agy(argv, **kwargs):
+            cwd = Path(kwargs["cwd"])
+            agy_seen["argv"] = list(argv)
+            agy_seen["prompt_txt"] = (cwd / "prompt.txt").read_text(encoding="utf-8")
+            agy_seen["imgs"] = [((cwd / f"img_{i}.png").is_file()) for i in (1, 2, 3)]
+            return SimpleNamespace(returncode=0, stdout='{"result": "AGY 3 OK"}', stderr="")
+
+        with patch.object(la, "resolve_local_ai_agent", return_value=agy_agent), \
+             patch.object(studio_app.subprocess, "run", side_effect=fake_agy):
+            reply, _ = la.run_local_agent_chat({"llm_provider": "local_agent", "llm_local_agent": "antigravity"}, messages=multi_msgs)
+        self.assertEqual(reply, "AGY 3 OK")
+        self.assertEqual(agy_seen["imgs"], [True, True, True])
+        p_txt = agy_seen["prompt_txt"]
+        self.assertIn("ALL 3 image files", p_txt)
+        self.assertIn("<Picture 2>:\n[Attached image #2: img_2.png]", p_txt)
+        self.assertIn("<Picture 3>:\n[Attached image #3: img_3.png]", p_txt)
+        instr = agy_seen["argv"][agy_seen["argv"].index("-p") + 1]
+        for fn in ("img_1.png", "img_2.png", "img_3.png"):
+            self.assertIn(fn, instr)
+        self.assertIn("ALL 3", instr)
+
+        # 2. claude: preserves interleaved [text, image, text, image, text, image] blocks
+        claude_agent = {"id": "claude", "name": "Claude Code", "kind": "cli", "path": r"C:\fake\claude.exe", "available": True, "models": [], "default_model": ""}
+        claude_seen: dict = {}
+
+        def fake_claude(argv, **kwargs):
+            claude_seen["stdin"] = kwargs["input"]
+            return SimpleNamespace(returncode=0, stdout=json.dumps({"type": "result", "is_error": False, "result": "CLAUDE 3 OK"}), stderr="")
+
+        with patch.object(la, "resolve_local_ai_agent", return_value=claude_agent), \
+             patch.object(studio_app.subprocess, "run", side_effect=fake_claude):
+            reply, _ = la.run_local_agent_chat({"llm_provider": "local_agent", "llm_local_agent": "claude"}, messages=multi_msgs)
+        self.assertEqual(reply, "CLAUDE 3 OK")
+        blocks = json.loads(claude_seen["stdin"].strip())["message"]["content"]
+        self.assertEqual([b["type"] for b in blocks], ["text", "image", "text", "image", "text", "image"])
+        self.assertIn("ALL 3 images", blocks[0]["text"])
+        self.assertIn("<Picture 2>:", blocks[2]["text"])
+        self.assertIn("<Picture 3>:", blocks[4]["text"])
+
+        # 3. gemini: inline @img_N.png under each <Picture N>: with non-@ manifest header
+        gem_agent = {"id": "gemini", "name": "Gemini CLI", "kind": "cli", "path": r"C:\fake\gemini.cmd", "available": True, "models": [], "default_model": ""}
+        gem_seen: dict = {}
+
+        def fake_gem(argv, **kwargs):
+            gem_seen["stdin"] = kwargs["input"]
+            return SimpleNamespace(returncode=0, stdout='{"response": "GEM 3 OK"}', stderr="")
+
+        with patch.object(la, "resolve_local_ai_agent", return_value=gem_agent), \
+             patch.object(studio_app.subprocess, "run", side_effect=fake_gem):
+            reply, _ = la.run_local_agent_chat({"llm_provider": "local_agent", "llm_local_agent": "gemini"}, messages=multi_msgs)
+        self.assertEqual(reply, "GEM 3 OK")
+        self.assertIn("ALL 3 image files", gem_seen["stdin"])
+        self.assertIn("<Picture 1>:\n@img_1.png", gem_seen["stdin"])
+        self.assertIn("<Picture 2>:\n@img_2.png", gem_seen["stdin"])
+        self.assertIn("<Picture 3>:\n@img_3.png", gem_seen["stdin"])
+        self.assertEqual(gem_seen["stdin"].count("@img_1.png"), 1)
+
+        # 4. codex: passes three -i image files and manifest in stdin
+        codex_agent = {"id": "codex", "name": "Codex", "kind": "cli", "path": r"C:\fake\codex.cmd", "available": True, "models": [], "default_model": ""}
+        codex_seen: dict = {}
+
+        def fake_codex(argv, **kwargs):
+            codex_seen["argv"] = list(argv)
+            codex_seen["stdin"] = kwargs["input"]
+            codex_seen["i_files"] = [argv[idx + 1] for idx, tok in enumerate(argv) if tok == "-i"]
+            Path(argv[argv.index("-o") + 1]).write_text("CODEX 3 OK", encoding="utf-8")
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch.object(la, "resolve_local_ai_agent", return_value=codex_agent), \
+             patch.object(studio_app.subprocess, "run", side_effect=fake_codex):
+            reply, _ = la.run_local_agent_chat({"llm_provider": "local_agent", "llm_local_agent": "codex"}, messages=multi_msgs)
+        self.assertEqual(reply, "CODEX 3 OK")
+        self.assertEqual(len(codex_seen["i_files"]), 3)
+        self.assertIn("ALL 3 image files", codex_seen["stdin"])
+        self.assertIn("[Attached image #3: img_3.png]", codex_seen["stdin"])
+
+        # 5. zcode: always writes prompt.txt + manifest when images exist even for short single-line prompts
+        zcode_agent = {"id": "zcode", "name": "ZCode", "kind": "cli", "path": r"C:\fake\zcode.cmd", "available": True, "models": [], "default_model": ""}
+        zcode_seen: dict = {}
+
+        def fake_zcode(argv, **kwargs):
+            cwd = Path(kwargs["cwd"])
+            zcode_seen["argv"] = list(argv)
+            zcode_seen["prompt_txt"] = (cwd / "prompt.txt").read_text(encoding="utf-8") if (cwd / "prompt.txt").is_file() else ""
+            return SimpleNamespace(returncode=0, stdout='{"response": "ZCODE 3 OK"}', stderr="")
+
+        short_multi = [{"role": "user", "content": [{"type": "text", "text": "go"}, {"type": "image_url", "image_url": {"url": _TINY_PNG_URI}}, {"type": "image_url", "image_url": {"url": _TINY_PNG_URI}}, {"type": "image_url", "image_url": {"url": _TINY_PNG_URI}}]}]
+        with patch.object(la, "resolve_local_ai_agent", return_value=zcode_agent), \
+             patch.object(studio_app.subprocess, "run", side_effect=fake_zcode):
+            reply, _ = la.run_local_agent_chat({"llm_provider": "local_agent", "llm_local_agent": "zcode"}, messages=short_multi)
+        self.assertEqual(reply, "ZCODE 3 OK")
+        self.assertIn("ALL 3 image files", zcode_seen["prompt_txt"])
+        z_instr = zcode_seen["argv"][zcode_seen["argv"].index("-p") + 1]
+        for fn in ("img_1.png", "img_2.png", "img_3.png"):
+            self.assertIn(fn, z_instr)
+
+        # 6. workbuddy: omits --tools "" when images exist, keeps --tools "" for text-only
+        wb_agent = {"id": "workbuddy", "name": "WorkBuddy", "kind": "cli", "path": r"C:\fake\codebuddy.cmd", "available": True, "models": [], "default_model": ""}
+        wb_calls: list[dict] = []
+
+        def fake_wb(argv, **kwargs):
+            wb_calls.append({"argv": list(argv), "stdin": kwargs.get("input", "")})
+            return SimpleNamespace(returncode=0, stdout="WB OK\n", stderr="")
+
+        with patch.object(la, "resolve_local_ai_agent", return_value=wb_agent), \
+             patch.object(studio_app.subprocess, "run", side_effect=fake_wb):
+            la.run_local_agent_chat({"llm_provider": "local_agent", "llm_local_agent": "workbuddy"}, messages=multi_msgs)
+            la.run_local_agent_chat({"llm_provider": "local_agent", "llm_local_agent": "workbuddy"}, messages=[{"role": "user", "content": "text only"}])
+        self.assertNotIn("--tools", wb_calls[0]["argv"])
+        self.assertIn("ALL 3 image files", wb_calls[0]["stdin"])
+        self.assertIn("--tools", wb_calls[1]["argv"])
+
+        # 7. opencode: attaches all 3 --file args and includes manifest
+        oc_agent = {"id": "opencode", "name": "OpenCode", "kind": "cli", "path": r"C:\fake\opencode.cmd", "available": True, "models": [], "default_model": ""}
+        oc_seen: dict = {}
+
+        def fake_oc(argv, **kwargs):
+            oc_seen["argv"] = list(argv)
+            out = json.dumps({"type": "text", "part": {"text": "OC 3 OK"}})
+            return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+        with patch.object(la, "resolve_local_ai_agent", return_value=oc_agent), \
+             patch.object(studio_app.subprocess, "run", side_effect=fake_oc):
+            reply, _ = la.run_local_agent_chat({"llm_provider": "local_agent", "llm_local_agent": "opencode"}, messages=multi_msgs)
+        self.assertEqual(reply, "OC 3 OK")
+        f_args = [oc_seen["argv"][idx + 1] for idx, tok in enumerate(oc_seen["argv"]) if tok == "--file"]
+        self.assertEqual(len(f_args), 3)
+        self.assertIn("ALL 3 image files", oc_seen["argv"][-1])
 
 
 if __name__ == "__main__":

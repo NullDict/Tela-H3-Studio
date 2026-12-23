@@ -411,6 +411,8 @@ export function applyUploadedFile(target, d) {
     state.video.singlePath = d.path; state.video.singleUrl = d.url; state.video.singleThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.video.singleName = d.orig_name; state.video.singleMeta = d.meta || null;
     invokeAction('renderVidDrops');
     applySuggestedMediaAspect('video', d.meta, d.url);
+    invokeAction('renderBeginnerPresetDocks');
+    invokeAction('schedulePreview', true);
   } else if (target === 'vidMulti') {
     const imgCount = state.video.multiItems.filter(x => x.media_type === 'image').length;
     const vidCount = state.video.multiItems.filter(x => x.media_type === 'video').length;

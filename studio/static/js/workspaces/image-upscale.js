@@ -23,6 +23,7 @@ import {
   updateStepSummaries,
 } from '../components/shared-panels.js';
 import {
+  _parseRefItemModifiers,
   _refChipOrdHtml,
   attachRefReorderHandlers,
   captureDraftPrompt,
@@ -185,10 +186,16 @@ export async function aiImagePrompt(btn) {
     const facefix = !!state.image.facefix;
     const aspect = state.image.aspect || '';
     const lang = i18n?.language || '';
-    const res = state.image.refs.length > 0
+    const refImgs = (Array.isArray(state.image.refs) ? state.image.refs : [])
+      .map(x => _parseRefItemModifiers(typeof x === 'string' ? x : (x?.path || '')).path)
+      .filter(Boolean);
+    const canvasImg = (submode === 'inpaint' && state.image.canvasPath)
+      ? _parseRefItemModifiers(state.image.canvasPath).path
+      : '';
+    const res = (refImgs.length > 0 || !!canvasImg)
       ? await callApiJson('/api/ai-write-prompt', {
           method: 'POST',
-          body: JSON.stringify({ mode: 'image', images: state.image.refs.map(x => x.path), user_text: state.image.prompt, image_submode: submode, facefix, aspect, language: lang })
+          body: JSON.stringify({ mode: 'image', images: refImgs, canvas_image: canvasImg, user_text: state.image.prompt, image_submode: submode, facefix, aspect, language: lang })
         })
       : await callApiJson('/api/polish-prompt', {
           method: 'POST',

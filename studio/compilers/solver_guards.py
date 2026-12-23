@@ -819,6 +819,7 @@ def _validate_l0_l2_l3_common(
     tela_caps: dict[str, Any] | None = None,
     scan: dict[str, Any] | None = None,
     has_keyframes: bool = False,
+    dual_pass_enabled: bool = False,
 ) -> tuple[list[dict[str, Any]], str]:
     """Runs L0/L1/L2/L3 priority checks shared across Video, Swap, and Image."""
     conflicts: list[dict[str, Any]] = []
@@ -1447,7 +1448,7 @@ def _validate_l0_l2_l3_common(
 
     if task_kind in ("video", "swap") and not has_dwd and not is_remake:
         if lora_fam == "pika":
-            if (valid_knots and knot_steps != 6) or (samp_low in ("euler", "piflow")) or (steps > 0 and steps != 6):
+            if not dual_pass_enabled and ((valid_knots and knot_steps != 6) or (samp_low in ("euler", "piflow")) or (steps > 0 and steps != 6)):
                 _add_conflict(
                     conflicts,
                     cid="pika_sampling_conflict",
@@ -1494,7 +1495,7 @@ def _validate_l0_l2_l3_common(
                 )
         elif lora_fam == "lightx2v":
             lx_target = 4 if "4step" in (effective_lora or "").lower() else 8
-            if valid_knots or samp_low in ("lcm", "piflow") or (steps > 0 and steps != lx_target):
+            if not dual_pass_enabled and (valid_knots or samp_low in ("lcm", "piflow") or (steps > 0 and steps != lx_target)):
                 _add_conflict(
                     conflicts,
                     cid="lightx2v_sampling_conflict",
@@ -1540,7 +1541,7 @@ def _validate_l0_l2_l3_common(
                     fix_patch={"step_cache": "off"},
                 )
         elif lora_fam == "anyflow2":
-            if samp_low in ("lcm", "piflow") or (steps > 0 and steps not in (4, 6, 8)):
+            if not dual_pass_enabled and (samp_low in ("lcm", "piflow") or (steps > 0 and steps not in (4, 6, 8))):
                 _add_conflict(
                     conflicts,
                     cid="anyflow2_sampling_conflict",
@@ -1565,7 +1566,7 @@ def _validate_l0_l2_l3_common(
                 )
         elif lora_fam == "none":
             is_baked_fast = _infer_is_baked_fast_ckpt(effective_ckpt)
-            if samp_low in ("lcm", "piflow") and not (
+            if not dual_pass_enabled and samp_low in ("lcm", "piflow") and not (
                 is_baked_fast and samp_low == "lcm" and "pika" in (effective_ckpt or "").lower()
             ):
                 _add_conflict(
@@ -1579,7 +1580,7 @@ def _validate_l0_l2_l3_common(
                     fix_patch={"sampler": "euler"},
                     expert_override=expert_override,
                 )
-            if not is_omni and not is_baked_fast and ((valid_knots and knot_steps <= 8) or (not valid_knots and 0 < steps < 10)):
+            if not dual_pass_enabled and not is_omni and not is_baked_fast and ((valid_knots and knot_steps <= 8) or (not valid_knots and 0 < steps < 10)):
                 _add_conflict(
                     conflicts,
                     cid="native_too_few_steps",

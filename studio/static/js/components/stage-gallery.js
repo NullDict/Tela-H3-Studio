@@ -846,17 +846,30 @@ export function handoffImage(dest) {
     if (store.mode === 'beginner') invokeAction('bwOnSwapMediaHandoff');
     toast('已将此图直接设为「视频换人」角色图');
   } else {
-    state.video.singlePath = activeStageItem.path;
-    state.video.singleUrl = activeStageItem.url;
-    state.video.singleName = activeStageItem.name;
-    state.video.singleMeta = (activeStageItem.width && activeStageItem.height)
+    const frameMeta = (activeStageItem.width && activeStageItem.height)
       ? { probed: true, width: activeStageItem.width, height: activeStageItem.height, suggested_aspect: activeStageItem.aspect }
       : null;
-    setVidSubmode('standard');
+    state.video.firstPath = activeStageItem.path;
+    state.video.firstUrl = activeStageItem.url;
+    state.video.firstName = activeStageItem.name;
+    state.video.firstMeta = frameMeta;
+    state.video.lastPath = ''; state.video.lastUrl = ''; state.video.lastName = ''; state.video.lastMeta = null;
+    state.video.singlePath = ''; state.video.singleUrl = ''; state.video.singleName = ''; state.video.singleMeta = null;
+    setVidSubmode('fl2va');
     renderVidDrops();
     setTask('video');
-    applySuggestedMediaAspect('video', state.video.singleMeta, activeStageItem.url);
-    if (store.mode === 'beginner') invokeAction('bwOnVideoMediaHandoff', 'standard');
+    applySuggestedMediaAspect('video', frameMeta, activeStageItem.url);
+    if (store.mode === 'beginner') {
+      invokeAction('bwOnLastFrameMounted', {
+        path: activeStageItem.path,
+        url: activeStageItem.url,
+        name: activeStageItem.name,
+        width: activeStageItem.width,
+        height: activeStageItem.height,
+        source: 'image_handoff',
+      });
+    }
+    invokeAction('schedulePreview', true);
     toast('已将此图直接设为「视频生成」首帧图');
   }
 }

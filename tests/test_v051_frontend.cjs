@@ -1616,6 +1616,78 @@ test('ref :match/:max/:prompt replay strips modifiers for preview URLs, media ty
   assert.equal(ctx._formatRefWithModifiers({ path: `${winImg1}:match:prompt`, sizeMode: '', promptOnly: false }), winImg1);
 });
 
+test('multi-image AI expansion strips modifiers, infers missing media_type, sends anchors/canvas & canvas syncs refs', async () => {
+  const { ctx, doc, fetches } = createFrontendEnv();
+  const btn = doc.createElement('button');
+  btn.textContent = 'AI 扩写';
+
+  const promptCalls = () => fetches.filter(f => f.url === '/api/ai-write-prompt' || f.url === '/api/polish-prompt');
+
+  // 1. aiVideoPrompt multiref: missing media_type + modifiers + optional first/last anchors
+  ctx.state.video.submode = 'multiref';
+  ctx.state.video.prompt = 'Three subjects meet';
+  ctx.state.video.seconds = 6;
+  ctx.state.video.multiItems = [
+    { path: 'D:\\out\\uploads\\hero_a.png:match' },
+    { path: 'D:\\out\\uploads\\hero_b.png:max:prompt' },
+    { path: 'D:\\out\\uploads\\motion.mp4' },
+    { path: 'D:\\out\\uploads\\voice.wav' },
+  ];
+  ctx.state.video.firstPath = 'D:\\out\\uploads\\start.png:match';
+  ctx.state.video.lastPath = 'D:\\out\\uploads\\end.png';
+  await ctx.aiVideoPrompt(btn);
+  const vidCall = promptCalls()[promptCalls().length - 1];
+  assert.equal(vidCall.url, '/api/ai-write-prompt');
+  assert.equal(vidCall.body.mode, 'video_multiref');
+  assert.deepEqual([...vidCall.body.images], ['D:\\out\\uploads\\hero_a.png', 'D:\\out\\uploads\\hero_b.png']);
+  assert.deepEqual([...vidCall.body.other_refs], ['<Video 1>', '<Audio 1>']);
+  assert.equal(vidCall.body.first_frame_image, 'D:\\out\\uploads\\start.png');
+  assert.equal(vidCall.body.last_frame_image, 'D:\\out\\uploads\\end.png');
+
+  // 2. aiVideoPrompt inpaint skips video canvas, accepts image canvas
+  ctx.state.video.submode = 'inpaint';
+  ctx.state.video.firstPath = '';
+  ctx.state.video.lastPath = '';
+  ctx.state.video.canvasPath = 'D:\\out\\uploads\\source.mp4';
+  await ctx.aiVideoPrompt(btn);
+  assert.equal(promptCalls()[promptCalls().length - 1].url, '/api/polish-prompt');
+
+  ctx.state.video.canvasPath = 'D:\\out\\uploads\\frame.png:prompt';
+  await ctx.aiVideoPrompt(btn);
+  assert.equal(promptCalls()[promptCalls().length - 1].url, '/api/ai-write-prompt');
+  assert.deepEqual([...promptCalls()[promptCalls().length - 1].body.images], ['D:\\out\\uploads\\frame.png']);
+
+  // 3. aiImagePrompt strips modifiers and passes canvas_image in inpaint mode; empty standard stays on /api/polish-prompt
+  ctx.state.image.submode = 'standard';
+  ctx.state.image.refs = [];
+  ctx.state.image.canvasPath = '';
+  ctx.state.image.prompt = 'minimal portrait';
+  await ctx.aiImagePrompt(btn);
+  assert.equal(promptCalls()[promptCalls().length - 1].url, '/api/polish-prompt');
+
+  ctx.state.image.submode = 'inpaint';
+  ctx.state.image.refs = [{ path: 'D:\\out\\uploads\\coat.png:max:prompt' }];
+  ctx.state.image.canvasPath = 'D:\\out\\uploads\\base.png:match';
+  await ctx.aiImagePrompt(btn);
+  const imgCall = promptCalls()[promptCalls().length - 1];
+  assert.equal(imgCall.url, '/api/ai-write-prompt');
+  assert.deepEqual([...imgCall.body.images], ['D:\\out\\uploads\\coat.png']);
+  assert.equal(imgCall.body.canvas_image, 'D:\\out\\uploads\\base.png');
+
+  // 4. Infinite Canvas expandPrompt syncs refs, anchors, submode, canvas, aspect, facefix, seconds & resolvePrompt
+  const canvasSrc = read('studio/static/canvas/tela-canvas.js');
+  const expandFn = canvasSrc.slice(canvasSrc.indexOf('async function expandPrompt(n, btn)'), canvasSrc.indexOf('function insertDialogueTemplate(btn)'));
+  assert.ok(expandFn.includes('const promptText = resolvePrompt(n);'));
+  assert.ok(expandFn.includes('telaState.video.multiItems = refs;'));
+  assert.ok(expandFn.includes('telaState.video.firstPath = first?.path'));
+  assert.ok(expandFn.includes('telaState.video.lastPath = last?.path'));
+  assert.ok(expandFn.includes('telaState.image.refs = refs;'));
+  assert.ok(expandFn.includes('telaState.image.canvasPath = n.data.canvas?.path'));
+  assert.ok(expandFn.includes('telaState.image.facefix = !!n.data.facefix;'));
+  assert.ok(expandFn.includes('telaState.image.aspect = n.data.aspect'));
+});
+
+
 
 
 

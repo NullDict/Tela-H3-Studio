@@ -291,6 +291,9 @@ def _stage_tela_cmd_for_windows(cmd: list[str]) -> tuple[list[str], list[Path]]:
         elif flag == "--controlnet":
             out[i + 1] = stage_colon(val, staged_files, prefix="cn")
             i += 2
+        elif flag == "--lora":
+            out[i + 1] = stage_colon(val, staged_files, prefix="lora")
+            i += 2
         elif flag == "--latent-upscaler":
             out[i + 1] = stage_colon(val, staged_files, prefix="lup")
             i += 2
@@ -721,16 +724,39 @@ def _execute_planned_tela_cmds(
     stage1_log: str = "",
     stage2_log: str = "",
 ) -> int:
-    """Execute 1-stage or 2-stage (`post_upscale_cmd`) Tela commands, preserving Stage 1 output if Stage 2 fails."""
+    """Execute 1-stage, dual-pass (`dual_pass_cmd`), or 2-stage (`post_upscale_cmd`) Tela commands."""
     _enforce_worker_integrity()
     tasks = app_attr("TASKS", None)
     runtime_env = app_attr("_tela_runtime_env", _tela_runtime_env)(cfg)
+    dual_pass_cmd = plan.get("dual_pass_cmd") or []
+    dual_pass_latent_p = (
+        Path(plan["dual_pass_latent_path"])
+        if (dual_pass_cmd and plan.get("dual_pass_latent_path"))
+        else None
+    )
     post_upscale_cmd = plan.get("post_upscale_cmd") or []
     stage2_tmp_p = Path(plan["stage2_tmp_path"]) if (post_upscale_cmd and plan.get("stage2_tmp_path")) else None
     rc = -1
     preserved_stage1_p: Path | None = None
     try:
-        if post_upscale_cmd and stage2_tmp_p is not None:
+        if dual_pass_cmd and dual_pass_latent_p is not None:
+            eff_dp = plan.get("effective") or {}
+            dp_s = eff_dp.get("dual_pass_split_step") or "?"
+            dp_sig = eff_dp.get("dual_pass_sigma")
+            sig_note = f"，σ={dp_sig:g}" if dp_sig is not None else ""
+            if tasks is not None:
+                tasks.log(f"▶ [双采阶段 1/2] 正在执行一采（截断于第 {dp_s} 步{sig_note}，输出中间潜空间）...")
+            rc = tasks.run_cmd(plan["cmd"], env=runtime_env, capture_tela_hud=True)
+            if rc == 0 and dual_pass_latent_p.is_file():
+                if tasks is not None:
+                    tasks.log(
+                        f"▶ [双采阶段 2/2] 一采完成，正在从潜空间续采（{eff_dp.get('dual_pass_sampler') or 'euler'} · Spark={eff_dp.get('dual_pass_spark_mode') or 'off'}）..."
+                    )
+                rc = _run_tela_cmd_with_relayvsr_chunking(dual_pass_cmd, tasks=tasks, runtime_env=runtime_env)
+            elif rc == 0 and tasks is not None:
+                rc = -1
+                tasks.log(f"✗ 双采阶段 1 未生成预期潜空间文件：{dual_pass_latent_p.name}")
+        elif post_upscale_cmd and stage2_tmp_p is not None:
             if stage1_log and tasks is not None:
                 tasks.log(stage1_log)
             rc = tasks.run_cmd(plan["cmd"], env=runtime_env, capture_tela_hud=True)
@@ -750,6 +776,8 @@ def _execute_planned_tela_cmds(
         if rc == 0:
             _finalize_render_out_path(tela_out_path, out_path, is_staged)
     finally:
+        if dual_pass_latent_p is not None:
+            dual_pass_latent_p.unlink(missing_ok=True)
         if stage2_tmp_p is not None and preserved_stage1_p is None:
             _cleanup_media_and_sidecars(stage2_tmp_p)
         if is_staged:

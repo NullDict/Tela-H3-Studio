@@ -250,6 +250,7 @@ function _bwRenderPresetCard(t, item, isCustom, gpu) {
   const miss = pwCheckPresetMissing(item);
   const prep = _bwPresetPrepTag(item, t);
   const active = state[t]?.activePreset?.id === id;
+  const dpOn = !!(item?.slots?.dual_pass?.enabled || item?.params?.dual_pass_enabled);
   return `<button type="button" class="bw-preset-card ${active ? 'active' : ''}" onclick="pwApplyPresetToBeginner('${t}','${esc(id)}')">
     <div class="bw-pcard-top">
       <div class="bw-pcard-ico">${esc(icon)}</div>
@@ -257,6 +258,7 @@ function _bwRenderPresetCard(t, item, isCustom, gpu) {
         ${active ? '<span class="bw-pcard-act">✓ 当前已选</span>' : ''}
         ${isRec ? '<span class="pw-gpu-rec-badge">★ 显卡推荐</span>' : ''}
         ${isCustom ? '<span class="bp-source-badge">我的配置</span>' : ''}
+        ${dpOn ? '<span class="pw-dp-badge">⚡ 双采</span>' : ''}
         ${miss ? '<span class="bw-row-miss">⚠ 缺模型</span>' : ''}
       </div>
     </div>
@@ -578,7 +580,15 @@ export function renderBeginnerPresetDocks() {
       const thumb = state.video.extendThumbUrl || '';
       ctxBar.innerHTML = `<div class="bw-ctx-bar">${thumb ? `<img class="bw-ctx-thumb" src="${esc(thumb)}" alt="" />` : ''}<div class="bw-ctx-info"><div class="bw-ctx-title">🎞️ 视频无缝续拍 · 已载入前续视频</div><div class="bw-ctx-sub">${esc(state.video.extendName || '写下接下来要发生的剧情与声音即可')}</div></div><div class="bw-ctx-ops"><button type="button" class="btn btn-sm" onclick="pwWizGo('video','media')">更换视频</button><button type="button" class="btn btn-sm" onclick="bwClearAttachedFrame()">清除</button></div></div>`;
     } else if (vsub === 'multiref' && (state.video.multiItems || []).length > 0) {
-      ctxBar.innerHTML = `<div class="bw-ctx-bar"><div class="bw-ctx-info"><div class="bw-ctx-title">👤 多图人物锁脸 · 已挂载 ${(state.video.multiItems || []).length} 项参考素材（Ref2VA）</div><div class="bw-ctx-sub">可在提示词中用 &lt;Picture 1&gt; 指代对应角色图</div></div><div class="bw-ctx-ops"><button type="button" class="btn btn-sm" onclick="pwWizGo('video','media')">增删参考图</button></div></div>`;
+      const mItems = state.video.multiItems || [];
+      const imgCnt = mItems.filter(x => {
+        const t = String(x?.media_type || '').toLowerCase();
+        if (t) return t === 'image';
+        const p = String(x?.path || x?.name || '').replace(/:(?:prompt|match|max|\d+(?:\.\d+)?mp|w[\d,-]+)$/i, '');
+        return !!p && !/\.(mp4|mov|mkv|webm|avi|m4v|mp3|wav|m4a|flac|ogg|aac)$/i.test(p);
+      }).length;
+      const picHint = imgCnt > 1 ? `&lt;Picture 1&gt; ~ &lt;Picture ${imgCnt}&gt;` : '&lt;Picture 1&gt;';
+      ctxBar.innerHTML = `<div class="bw-ctx-bar"><div class="bw-ctx-info"><div class="bw-ctx-title">👤 多图人物锁脸 · 已挂载 ${mItems.length} 项参考素材（Ref2VA）</div><div class="bw-ctx-sub">可在提示词中用 ${picHint} 指代对应角色图</div></div><div class="bw-ctx-ops"><button type="button" class="btn btn-sm" onclick="pwWizGo('video','media')">增删参考图</button></div></div>`;
     } else if (vsub === 'standard' && state.video.singlePath) {
       const thumb = state.video.singleUrl || '';
       ctxBar.innerHTML = `<div class="bw-ctx-bar">${thumb ? `<img class="bw-ctx-thumb" src="${esc(thumb)}" alt="" />` : ''}<div class="bw-ctx-info"><div class="bw-ctx-title">🖼️ 已附带可选参考图</div><div class="bw-ctx-sub">${esc(state.video.singleName || '将参考此图风格与主体生成视频')}</div></div><div class="bw-ctx-ops"><button type="button" class="btn btn-sm" onclick="pwWizToggleOptMedia('video')">展开更换</button><button type="button" class="btn btn-sm" onclick="bwClearAttachedFrame()">清除</button></div></div>`;

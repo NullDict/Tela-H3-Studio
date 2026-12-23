@@ -27,6 +27,7 @@ from studio.compilers.media_grid import (
     infer_ckpt_precision,
     infer_ckpt_role,
     infer_lora_family,
+    infer_lora_role,
     parse_and_validate_pins,
     parse_extra_cli_args,
     probe_media_file,
@@ -75,6 +76,7 @@ from studio.compilers.specs_features import (
     _validate_and_resolve_spectral,
     resolve_auto_checkpoint_and_lora,
     resolve_dwd_adapter,
+    resolve_lora_for_role,
     resolve_preview_cli_value,
     select_quant_and_lora_flags,
 )
@@ -366,6 +368,210 @@ def _finalize_chained_upscale_commands(
     return stage_sizes, chained_two_pass, post_upscale_cmd, stage2_tmp_path, cmd_display
 
 
+def _resolve_and_validate_dual_pass(
+    req: Any,
+    *,
+    task_kind: str,
+    submode: str,
+    effective_ckpt: str,
+    valid_knots: str,
+    req_steps_in: int,
+    has_dwd: bool,
+    is_remake: bool,
+    is_dub: bool,
+    tela_caps: dict[str, Any],
+    scan: dict[str, Any],
+    conflicts: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Validates and resolves Pass-2 settings for same-resolution dual-pass handoff."""
+    dp_on = bool(getattr(req, "dual_pass_enabled", False))
+    info: dict[str, Any] = {
+        "enabled": dp_on,
+        "active": False,
+        "split_step": 0,
+        "total_steps": 0,
+        "split_sigma": None,
+        "p2_sampler": "euler",
+        "p2_spark_mode": "off",
+        "p2_lora": "none",
+        "p2_lora_strength": 1.0,
+        "p2_extra_loras": [],
+    }
+    if not dp_on:
+        return info
+
+    if not tela_caps.get("selflift"):
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_requires_selflift",
+            layer="L0",
+            severity="error",
+            hard=True,
+            message="当前 tela 引擎不支持 `--stop-after-step` / `--resume-step`，无法启用同分辨率双采接力（请升级 bin/tela.exe 或关闭双采）。",
+            fix_label="关闭双采接力",
+            fix_patch={"dual_pass_enabled": False},
+        )
+        return info
+
+    if is_dub or is_remake or has_dwd or submode in ("inpaint", "shots"):
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_unsupported_submode",
+            layer="L3",
+            severity="error",
+            hard=True,
+            message="同分辨率双采接力不支持配音 / 局部重绘 / 分镜故事板 / Viggle Remake / pi-H3 DWD 模式，请关闭双采或切换回常规 / 首尾帧 / 多图参考模式。",
+            fix_label="关闭双采接力",
+            fix_patch={"dual_pass_enabled": False},
+        )
+        return info
+
+    knots_list = [x for x in (valid_knots or "").split(",") if x.strip()]
+    total_steps = (len(knots_list) - 1) if len(knots_list) >= 2 else int(req_steps_in or 0)
+    try:
+        split_step = int(getattr(req, "dual_pass_split_step", 0) or 0)
+    except (TypeError, ValueError):
+        split_step = 0
+    info["total_steps"] = total_steps
+    info["split_step"] = split_step
+
+    if total_steps < 2 or not (1 <= split_step < total_steps):
+        rec_split = max(1, total_steps - 3) if total_steps >= 2 else 1
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_invalid_split_step",
+            layer="L3",
+            severity="error",
+            hard=True,
+            message=(
+                f"双采切分步数 ({split_step}) 无效：需满足 1 ≤ 切分步数 < 总步数 ({total_steps})。"
+                if total_steps >= 2
+                else "启用同分辨率双采需先指定 ≥2 步的总步数或手动 Sigmas (--knots)。"
+            ),
+            **(
+                {"fix_label": f"设为 {rec_split} 步切分", "fix_patch": {"dual_pass_split_step": rec_split}}
+                if total_steps >= 2
+                else {"fix_label": "关闭双采接力", "fix_patch": {"dual_pass_enabled": False}}
+            ),
+        )
+        return info
+
+    if len(knots_list) >= 2 and split_step < len(knots_list):
+        try:
+            info["split_sigma"] = float(knots_list[split_step])
+        except ValueError:
+            info["split_sigma"] = None
+
+    ckpt_role = infer_ckpt_role(effective_ckpt)
+    role_want = "fl2va" if ckpt_role == "fl2va" else ("ref2va" if ckpt_role == "ref2va" else ("fl2va" if "fl2va" in effective_ckpt.lower() else "ref2va"))
+    loras_avail = scan.get("available_loras", []) if isinstance(scan, dict) else []
+    p2_raw_lora = str(getattr(req, "dual_pass_lora", "none") or "none").strip()
+    p2_lora = resolve_lora_for_role(
+        loras_avail,
+        p2_raw_lora,
+        role_want,
+        ckpt_name=effective_ckpt,
+        prefer_role=role_want,
+        allow_same_family_role_map=True,
+    )
+    p2_lora_role = infer_lora_role(p2_lora)
+    if p2_lora and p2_lora.lower() not in ("none", "auto") and p2_lora_role in ("fl2va", "ref2va") and ckpt_role in ("fl2va", "ref2va") and p2_lora_role != ckpt_role:
+        _add_conflict(
+            conflicts,
+            cid="lora_ckpt_role_mismatch",
+            layer="L3",
+            severity="error",
+            hard=False,
+            message=f"底座是 {ckpt_role.upper()}，但二采主 LoRA `{p2_lora}` 属于 {p2_lora_role.upper()} 路线，跨线混挂会导致画面崩坏。",
+            fix_label="二采主 LoRA 切回无",
+            fix_patch={"dual_pass_lora": "none"},
+            expert_override=bool(getattr(req, "expert_override", False)),
+        )
+
+    res_spec_fn = app_attr("resolve_model_cli_spec", resolve_model_cli_spec)
+    p2_extra_raw = getattr(req, "dual_pass_extra_loras", None)
+    p2_extra = _normalize_extra_loras(
+        p2_extra_raw if isinstance(p2_extra_raw, list) else None,
+        default_mode=getattr(req, "lora_mode", "auto"),
+        primary_lora=p2_lora,
+    )
+    for ex in p2_extra:
+        ex["cli_file"] = res_spec_fn(ex["file"], loras_avail)
+
+    p2_samp = str(getattr(req, "dual_pass_sampler", "euler") or "euler").strip().lower()
+    p2_spark = str(getattr(req, "dual_pass_spark_mode", "off") or "off").strip().lower()
+    if p2_spark not in ("off", "on", "auto"):
+        p2_spark = "off"
+    try:
+        p2_str = round(max(0.0, min(2.0, float(getattr(req, "dual_pass_lora_strength", 1.0) if getattr(req, "dual_pass_lora_strength", None) is not None else 1.0))), 3)
+    except (TypeError, ValueError):
+        p2_str = 1.0
+
+    info.update({
+        "active": True,
+        "p2_sampler": p2_samp or "euler",
+        "p2_spark_mode": p2_spark,
+        "p2_lora": p2_lora or "none",
+        "p2_lora_strength": p2_str,
+        "p2_extra_loras": p2_extra,
+    })
+    return info
+
+
+def _finalize_dual_pass_commands(
+    cmd_prefix: list[str],
+    flags_p1: list[str],
+    flags_p2: list[str],
+    common_tail: list[str],
+    *,
+    dp_info: dict[str, Any],
+    out_path_str: str,
+    is_preview: bool,
+    upscaler_spec: str,
+) -> tuple[list[str], list[str], str, str]:
+    """Builds paired Pass-1 (--stop-after-step) and Pass-2 (--canvas + --resume-step) CLI commands."""
+    split_s = int(dp_info["split_step"])
+    total_s = int(dp_info["total_steps"])
+    if is_preview:
+        latent_path = "<pass1_latent.safetensors>"
+    else:
+        out_p = Path(out_path_str)
+        latent_path = str(out_p.with_name(f"{out_p.stem}_p1_latent.safetensors"))
+
+    cmd_p1 = [
+        *cmd_prefix,
+        *flags_p1,
+        *common_tail,
+        "--stop-after-step",
+        str(split_s),
+        "-o",
+        latent_path,
+    ]
+    cmd_p2 = [
+        *cmd_prefix,
+        *flags_p2,
+        *common_tail,
+        "--canvas",
+        latent_path,
+        "--resume-step",
+        str(split_s),
+        "--denoise",
+        "1.0",
+    ]
+    if upscaler_spec:
+        cmd_p2 += ["--upscaler", upscaler_spec]
+    cmd_p2 += ["-o", out_path_str]
+
+    sig_txt = f" · σ={dp_info['split_sigma']:g}" if dp_info.get("split_sigma") is not None else ""
+    cmd_display = (
+        f"# [阶段 1/2 · 同分辨率一采 (0→{split_s}/{total_s} 步{sig_txt})]\n"
+        f"{_format_cmd_display(cmd_p1)}\n"
+        f"# [阶段 2/2 · 同分辨率二采 ({split_s}→{total_s}/{total_s} 步 · {dp_info['p2_sampler']} · Spark={dp_info['p2_spark_mode']})]\n"
+        f"{_format_cmd_display(cmd_p2)}"
+    )
+    return cmd_p1, cmd_p2, latent_path, cmd_display
+
+
 def _build_compiled_plan_envelope(
     *,
     cmd: list[str],
@@ -382,7 +588,7 @@ def _build_compiled_plan_envelope(
         "cmd": cmd,
     }
     if extra_fields:
-        for k in ("post_upscale_cmd", "stage2_tmp_path"):
+        for k in ("post_upscale_cmd", "stage2_tmp_path", "dual_pass_cmd", "dual_pass_latent_path"):
             if k in extra_fields:
                 out[k] = extra_fields[k]
     out["cmd_display"] = cmd_display
@@ -822,6 +1028,7 @@ def compile_video_plan(
         tela_caps=ctx.raw_doc_caps,
         scan=scan_vid,
         has_keyframes=bool((req.first_frame or "").strip() or (req.last_frame or "").strip()),
+        dual_pass_enabled=bool(getattr(req, "dual_pass_enabled", False)),
     )
 
     if (req.aspect or "").strip().lower() == "custom" and (tw * th) / 1_000_000.0 > 2.2:
@@ -1101,12 +1308,28 @@ def compile_video_plan(
         refiner_host=refiner_host_vid,
     )
 
-    use_window = bool(vplan["use_window"]) and not is_dub
-    if is_dub:
+    dp_info_vid = _resolve_and_validate_dual_pass(
+        req,
+        task_kind="video",
+        submode=submode,
+        effective_ckpt=effective_ckpt,
+        valid_knots=valid_knots,
+        req_steps_in=req_steps_in,
+        has_dwd=has_dwd,
+        is_remake=False,
+        is_dub=is_dub,
+        tela_caps=tela_caps_vid,
+        scan=scan_vid,
+        conflicts=conflicts,
+    )
+    dp_active_vid = bool(dp_info_vid.get("active"))
+
+    use_window = bool(vplan["use_window"]) and not is_dub and not dp_active_vid
+    if is_dub or dp_active_vid:
         vplan["use_window"] = False
     wf = int(vplan["window_frames"])
     wo = int(vplan["window_overlap"])
-    actual_windows = 1 if is_dub else int(vplan.get("actual_windows") or 1)
+    actual_windows = 1 if (is_dub or dp_active_vid) else int(vplan.get("actual_windows") or 1)
 
     if use_window and len(all_vid_refs) > 1 and not mv_win_supported:
         _add_conflict(
@@ -1570,13 +1793,16 @@ def compile_video_plan(
 
     tela_exe = app_attr("TELA_EXE", TELA_EXE)
     dev_flags_fn = app_attr("_device_cli_flags", _device_cli_flags)
-    cmd = [
+    cmd_prefix_vid = [
         str(tela_exe),
         "render",
         *dev_flags_fn(doc, cfg),
         *vid_models_args,
         "--checkpoint",
         cli_ckpt,
+    ]
+    cmd = [
+        *cmd_prefix_vid,
         *flags,
         *(["--size", target_size] if emit_size_flag else []),
         *(["--frames", str(eff_frames)] if emit_frames_flag else []),
@@ -1589,6 +1815,7 @@ def compile_video_plan(
         "--seed",
         str(req.seed),
     ]
+    vid_tail_start = len(cmd_prefix_vid) + len(flags)
 
     if eff_cfg > 1.0 and neg_prompt_arg:
         cmd += ["--prompt-neg", neg_prompt_arg]
@@ -1606,7 +1833,9 @@ def compile_video_plan(
         and _lu_mode_vid == "split"
         and not _lu_refvsr_vid
     )
-    if use_window and not is_dub:
+    if dp_active_vid:
+        cmd += ["--window-frames", "0"]
+    elif use_window and not is_dub:
         w_rope = req.window_rope if req.window_rope in ("local", "global") else "local"
         cmd += ["--window-frames", str(wf), "--window-overlap", str(wo), "--window-rope", w_rope, "--window-blend", valid_w_blend]
     elif not is_dub and wsafe.get("single_pass_lock_wf", 0) > 0 and not _lu_is_split_vid:
@@ -1624,6 +1853,16 @@ def compile_video_plan(
             extend_no_audio=bool(getattr(req, "extend_no_audio", False)),
             extend_soft=bool(getattr(req, "extend_soft", False)),
         )
+        if dp_active_vid and extend_spec and ":soft" not in extend_spec.lower():
+            extend_spec = f"{extend_spec}:soft"
+            _add_conflict(
+                conflicts,
+                cid="dual_pass_extend_soft_auto",
+                layer="L3",
+                severity="info",
+                hard=False,
+                message="双采接力配合视频续拍 (`--extend`) 时需软引导，已自动追加 `:soft`。",
+            )
 
     val_refs_fn = app_attr("_validate_and_format_ref_list", _validate_and_format_ref_list)
     if is_dub:
@@ -1744,7 +1983,7 @@ def compile_video_plan(
             infer_lora_family(effective_lora),
         )
         lu_spec, lu_meta = app_attr("_build_latent_upscaler_cli_spec", _build_latent_upscaler_cli_spec)(
-            latent_upscaler=getattr(req, "latent_upscaler", "off"),
+            latent_upscaler="off" if dp_active_vid else getattr(req, "latent_upscaler", "off"),
             mode=str(getattr(req, "latent_upscaler_mode", "split") or "split"),
             s1=int(getattr(req, "latent_upscaler_s1", 0) or 0),
             s2=int(getattr(req, "latent_upscaler_s2", 0) or 0),
@@ -1769,8 +2008,17 @@ def compile_video_plan(
             steps=int(getattr(req, "latent_upscaler_steps", 0) or 0),
             mounted_loras=[effective_lora] + [x["file"] for x in vid_extra_loras],
         )
-        chained_two_pass = bool(lu_spec and upscaler_spec)
-        if upscaler_spec and not chained_two_pass:
+        if dp_active_vid and (getattr(req, "latent_upscaler", "off") or "off").strip().lower() not in ("", "off", "none"):
+            _add_conflict(
+                conflicts,
+                cid="dual_pass_disables_latent_upscaler",
+                layer="L3",
+                severity="warn",
+                hard=False,
+                message="已开启同分辨率双采接力，底层互斥已自动跳过潜空间 2× 放大 (`--latent-upscaler`)；像素超分仍会在二采完成后生效。",
+            )
+        chained_two_pass = bool(lu_spec and upscaler_spec) and not dp_active_vid
+        if upscaler_spec and not chained_two_pass and not dp_active_vid:
             cmd += ["--upscaler", upscaler_spec]
         if lu_spec:
             cmd += ["--latent-upscaler", lu_spec]
@@ -1822,8 +2070,19 @@ def compile_video_plan(
         task_kind="video",
     )
     cmd += v0521_flags_vid
+    raw_spectral_vid = getattr(req, "spectral", "off")
+    if dp_active_vid and str(raw_spectral_vid or "off").strip().lower() not in ("", "off", "none"):
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_disables_spectral",
+            layer="L3",
+            severity="warn",
+            hard=False,
+            message="已开启同分辨率双采接力，引擎不支持与 `--spectral` 联用，本次已自动关闭频谱加速。",
+        )
+        raw_spectral_vid = "off"
     spectral_flags_vid, eff_spectral_vid = app_attr("_validate_and_resolve_spectral", _validate_and_resolve_spectral)(
-        getattr(req, "spectral", "off"),
+        raw_spectral_vid,
         task_kind="video",
         sampler_eff=eff_sampler,
         expert_override=bool(req.expert_override),
@@ -1857,28 +2116,105 @@ def compile_video_plan(
     if submode != "shots" or is_dub:
         cmd += ["--prompt", prompt_arg]
 
-    stage_sizes, chained_two_pass, post_upscale_cmd, stage2_tmp_path, cmd_display_vid = _finalize_chained_upscale_commands(
-        cmd,
-        target_size=target_size,
-        out_path_str=out_path_str,
-        is_preview=is_preview,
-        lu_spec=lu_spec,
-        lu_meta=lu_meta,
-        upscaler_spec=upscaler_spec,
-        upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
-        upscaler_fam=upscaler_fam,
-        models_args=vid_models_args,
-        doc=doc,
-        cfg=cfg,
-        vplan=vplan,
-        ram_flags=ram_flags_vid,
-        gpu_limit=gpu_limit,
-        crf=int(req.crf if req.crf is not None else 16),
-        pix_fmt=str(req.pix_fmt or "yuv420p"),
-        conflicts=conflicts,
-        preview_val=vid_preview_val,
-        video_codec_flags=vc_flags_vid,
-    )
+    dual_pass_cmd_vid: list[str] = []
+    dual_pass_latent_vid = ""
+    if dp_active_vid:
+        p2_cli_lora = res_spec_fn(dp_info_vid["p2_lora"], scan_vid.get("available_loras", [])) if dp_info_vid["p2_lora"] not in ("", "none") else ""
+        p2_spark_mode = dp_info_vid["p2_spark_mode"]
+        flags_p2_vid = app_attr("select_quant_and_lora_flags", select_quant_and_lora_flags)(
+            effective_ckpt,
+            dp_info_vid["p2_lora"],
+            vram_gb,
+            policy,
+            gpu_cc=gpu_cc,
+            text_int4=text_int4,
+            text_quant=text_quant,
+            gpu_limit=gpu_limit,
+            dit_quant=req.dit_quant,
+            attn_quant=req.attn_quant,
+            vae_enc_quant=req.vae_enc_quant,
+            vae_dec_quant=req.vae_dec_quant,
+            cuda_graph=req.cuda_graph,
+            ref_vlm_drop=req.ref_vlm_drop,
+            ref_cache=req.ref_cache,
+            lora_strength=dp_info_vid["p2_lora_strength"],
+            lora_mode=req.lora_mode,
+            lora2_file="",
+            lora2_strength=1.0,
+            extra_loras=dp_info_vid["p2_extra_loras"],
+            dwd_adapter="",
+            steps=req_steps_in,
+            sampler=dp_info_vid["p2_sampler"],
+            cfg=eff_cfg,
+            shift=req_shift_in,
+            knots=valid_knots,
+            spark_mode=p2_spark_mode,
+            spark_tau=None if p2_spark_mode == "off" else req.spark_tau,
+            spark_warmup=None if p2_spark_mode == "off" else req.spark_warmup,
+            spark_min_rows=None if p2_spark_mode == "off" else req.spark_min_rows,
+            spark_topk=None if p2_spark_mode == "off" else req.spark_topk,
+            step_cache="off",
+            step_cache_thresh=None,
+            text_encoder=req.text_encoder,
+            is_video=True,
+            explicit_vram_budget="" if is_unlimited_vid else vplan["vram_budget"],
+            cli_lora_file=p2_cli_lora,
+            cli_lora2_file="",
+            cli_dwd_adapter="",
+            cli_text_encoder=cli_te,
+            cli_video_vae=cli_vvae,
+            cli_video_vae_decode=cli_vvae_dec,
+            cli_audio_vae=cli_avae,
+            skip_auto_vram_cap=True if is_unlimited_vid else not bool(vplan["vram_budget"]),
+            ram_budget_flags=ram_flags_vid,
+            spark_reblock_reuse=srr_vid,
+            tela_caps=tela_caps_vid,
+        )
+        common_tail_vid = cmd[vid_tail_start:]
+        cmd, dual_pass_cmd_vid, dual_pass_latent_vid, cmd_display_vid = _finalize_dual_pass_commands(
+            cmd_prefix_vid,
+            flags,
+            flags_p2_vid,
+            common_tail_vid,
+            dp_info=dp_info_vid,
+            out_path_str=out_path_str,
+            is_preview=is_preview,
+            upscaler_spec=upscaler_spec,
+        )
+        stage_sizes = _compute_pipeline_stage_sizes(
+            target_size,
+            latent_upscaler_spec="",
+            latent_scale=1.0,
+            upscaler_spec=upscaler_spec,
+            upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
+            upscaler_family=upscaler_fam,
+        )
+        chained_two_pass = False
+        post_upscale_cmd = []
+        stage2_tmp_path = ""
+    else:
+        stage_sizes, chained_two_pass, post_upscale_cmd, stage2_tmp_path, cmd_display_vid = _finalize_chained_upscale_commands(
+            cmd,
+            target_size=target_size,
+            out_path_str=out_path_str,
+            is_preview=is_preview,
+            lu_spec=lu_spec,
+            lu_meta=lu_meta,
+            upscaler_spec=upscaler_spec,
+            upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
+            upscaler_fam=upscaler_fam,
+            models_args=vid_models_args,
+            doc=doc,
+            cfg=cfg,
+            vplan=vplan,
+            ram_flags=ram_flags_vid,
+            gpu_limit=gpu_limit,
+            crf=int(req.crf if req.crf is not None else 16),
+            pix_fmt=str(req.pix_fmt or "yuv420p"),
+            conflicts=conflicts,
+            preview_val=vid_preview_val,
+            video_codec_flags=vc_flags_vid,
+        )
 
     _enrich_vram_plan_policy(vplan, cmd)
     model_conflicts: list[dict[str, Any]] = []
@@ -1904,7 +2240,21 @@ def compile_video_plan(
             "size": target_size,
             "stage2_size": stage_sizes["stage2_size"],
             "final_size": stage_sizes["final_size"],
-            "step_desc": _step_desc_from_cmd(cmd),
+            "step_desc": (
+                f"双采 {dp_info_vid['split_step']}+{dp_info_vid['total_steps'] - dp_info_vid['split_step']} 步"
+                if dp_active_vid
+                else _step_desc_from_cmd(cmd)
+            ),
+            "dual_pass_enabled": dp_active_vid,
+            "dual_pass_split_step": dp_info_vid["split_step"] if dp_active_vid else 0,
+            "dual_pass_sigma": dp_info_vid["split_sigma"] if dp_active_vid else None,
+            "dual_pass_sampler": dp_info_vid["p2_sampler"] if dp_active_vid else "",
+            "dual_pass_spark_mode": dp_info_vid["p2_spark_mode"] if dp_active_vid else "",
+            "dual_pass_lora": dp_info_vid["p2_lora"] if dp_active_vid else "none",
+            "dual_pass_extra_loras": [
+                {"file": x["file"], "strength": x["strength"], "mode": x["mode"]}
+                for x in (dp_info_vid["p2_extra_loras"] if dp_active_vid else [])
+            ],
             "chained_post_upscaler": chained_two_pass,
             "frames": eff_frames,
             "cfg": eff_cfg,
@@ -1941,6 +2291,8 @@ def compile_video_plan(
         extra_fields={
             "post_upscale_cmd": post_upscale_cmd,
             "stage2_tmp_path": stage2_tmp_path,
+            "dual_pass_cmd": dual_pass_cmd_vid,
+            "dual_pass_latent_path": dual_pass_latent_vid,
             "latent_upscaler_meta": lu_meta,
             "model_conflicts": model_conflicts,
         },
@@ -2060,6 +2412,7 @@ def compile_swap_plan(
         expert_override=bool(req.expert_override),
         tela_caps=ctx.raw_doc_caps,
         scan=scan_rm,
+        dual_pass_enabled=bool(getattr(req, "dual_pass_enabled", False)) and not is_remake,
     )
 
     if (req.aspect or "").strip().lower() == "custom" and (tw * th) / 1_000_000.0 > 2.2:
@@ -2253,7 +2606,25 @@ def compile_swap_plan(
         refiner_host=refiner_host_swap,
     )
 
-    use_window = bool(vplan["use_window"])
+    dp_info_sw = _resolve_and_validate_dual_pass(
+        req,
+        task_kind="swap",
+        submode=swap_engine,
+        effective_ckpt=final_ckpt,
+        valid_knots=valid_knots,
+        req_steps_in=0 if is_remake else int(req.steps or 0),
+        has_dwd=False,
+        is_remake=is_remake,
+        is_dub=False,
+        tela_caps=tela_caps_swap,
+        scan=scan_rm,
+        conflicts=conflicts,
+    )
+    dp_active_sw = bool(dp_info_sw.get("active"))
+
+    use_window = bool(vplan["use_window"]) and not dp_active_sw
+    if dp_active_sw:
+        vplan["use_window"] = False
     wf = int(vplan["window_frames"])
     wo = int(vplan["window_overlap"])
     valid_w_blend, w_blend_err = _parse_window_blend(req.window_blend)
@@ -2552,15 +2923,19 @@ def compile_swap_plan(
     swap_models_args = ctx.models_args
     tela_exe = app_attr("TELA_EXE", TELA_EXE)
     dev_flags_fn = app_attr("_device_cli_flags", _device_cli_flags)
-    cmd = [
+    cmd_prefix_sw = [
         str(tela_exe),
         "render",
         *dev_flags_fn(doc, cfg),
         *swap_models_args,
         "--checkpoint",
         cli_swap_ckpt,
+    ]
+    cmd = [
+        *cmd_prefix_sw,
         *flags,
     ]
+    sw_tail_start = len(cmd_prefix_sw) + len(flags)
     if eff_ref_tokens == "codec":
         codec_lora = res_spec_fn("codecopsd_minimax_h3_ref2va.safetensors", scan_rm.get("available_loras", []))
         cmd += ["--lora", f"{codec_lora.replace(chr(92), '/')}:1.0:ref", "--ref-tokens", "codec"]
@@ -2643,7 +3018,9 @@ def compile_swap_plan(
         and _lu_mode_sw == "split"
         and not _lu_refvsr_sw
     )
-    if use_window:
+    if dp_active_sw:
+        cmd += ["--window-frames", "0"]
+    elif use_window:
         w_rope = req.window_rope if req.window_rope in ("local", "global") else "local"
         cmd += ["--window-frames", str(wf), "--window-overlap", str(wo), "--window-rope", w_rope, "--window-blend", valid_w_blend]
     elif (
@@ -2680,7 +3057,7 @@ def compile_swap_plan(
         is_remake=is_remake,
     )
     lu_spec_sw, lu_meta_sw = app_attr("_build_latent_upscaler_cli_spec", _build_latent_upscaler_cli_spec)(
-        latent_upscaler=getattr(req, "latent_upscaler", "off"),
+        latent_upscaler="off" if dp_active_sw else getattr(req, "latent_upscaler", "off"),
         mode=str(getattr(req, "latent_upscaler_mode", "split") or "split"),
         s1=int(getattr(req, "latent_upscaler_s1", 0) or 0),
         s2=int(getattr(req, "latent_upscaler_s2", 0) or 0),
@@ -2705,8 +3082,17 @@ def compile_swap_plan(
         steps=int(getattr(req, "latent_upscaler_steps", 0) or 0),
         mounted_loras=[final_lora] + [x["file"] for x in swap_extra_loras],
     )
-    chained_two_pass_sw = bool(lu_spec_sw and upscaler_spec)
-    if upscaler_spec and not chained_two_pass_sw:
+    if dp_active_sw and (getattr(req, "latent_upscaler", "off") or "off").strip().lower() not in ("", "off", "none"):
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_disables_latent_upscaler",
+            layer="L3",
+            severity="warn",
+            hard=False,
+            message="已开启同分辨率双采接力，底层互斥已自动跳过潜空间 2× 放大 (`--latent-upscaler`)；像素超分仍会在二采完成后生效。",
+        )
+    chained_two_pass_sw = bool(lu_spec_sw and upscaler_spec) and not dp_active_sw
+    if upscaler_spec and not chained_two_pass_sw and not dp_active_sw:
         cmd += ["--upscaler", upscaler_spec]
     if lu_spec_sw:
         cmd += ["--latent-upscaler", lu_spec_sw]
@@ -2758,8 +3144,19 @@ def compile_swap_plan(
         task_kind="swap",
     )
     cmd += v0521_flags_sw
+    raw_spectral_sw = getattr(req, "spectral", "off")
+    if dp_active_sw and str(raw_spectral_sw or "off").strip().lower() not in ("", "off", "none"):
+        _add_conflict(
+            conflicts,
+            cid="dual_pass_disables_spectral",
+            layer="L3",
+            severity="warn",
+            hard=False,
+            message="已开启同分辨率双采接力，引擎不支持与 `--spectral` 联用，本次已自动关闭频谱加速。",
+        )
+        raw_spectral_sw = "off"
     spectral_flags_sw, eff_spectral_sw = app_attr("_validate_and_resolve_spectral", _validate_and_resolve_spectral)(
-        getattr(req, "spectral", "off"),
+        raw_spectral_sw,
         task_kind="swap",
         sampler_eff=eff_swap_sampler,
         expert_override=bool(req.expert_override),
@@ -2786,28 +3183,105 @@ def compile_swap_plan(
         cmd += ["--preview", swap_preview_val]
     cmd += ["--prompt", prompt_arg]
 
-    stage_sizes_sw, chained_two_pass_sw, post_upscale_cmd_sw, stage2_tmp_path_sw, cmd_display_sw = _finalize_chained_upscale_commands(
-        cmd,
-        target_size=target_size,
-        out_path_str=out_path_str,
-        is_preview=is_preview,
-        lu_spec=lu_spec_sw,
-        lu_meta=lu_meta_sw,
-        upscaler_spec=upscaler_spec,
-        upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
-        upscaler_fam=upscaler_fam,
-        models_args=swap_models_args,
-        doc=doc,
-        cfg=cfg,
-        vplan=vplan,
-        ram_flags=ram_flags_swap,
-        gpu_limit=gpu_limit,
-        crf=int(req.crf if req.crf is not None else 16),
-        pix_fmt=str(req.pix_fmt or "yuv420p"),
-        conflicts=conflicts,
-        preview_val=swap_preview_val,
-        video_codec_flags=vc_flags_sw,
-    )
+    dual_pass_cmd_sw: list[str] = []
+    dual_pass_latent_sw = ""
+    if dp_active_sw:
+        p2_cli_lora_sw = res_spec_fn(dp_info_sw["p2_lora"], scan_rm.get("available_loras", [])) if dp_info_sw["p2_lora"] not in ("", "none") else ""
+        p2_spark_sw = dp_info_sw["p2_spark_mode"]
+        flags_p2_sw = app_attr("select_quant_and_lora_flags", select_quant_and_lora_flags)(
+            final_ckpt,
+            dp_info_sw["p2_lora"],
+            vram_gb,
+            policy,
+            gpu_cc=gpu_cc,
+            text_int4=text_int4,
+            text_quant=text_quant,
+            gpu_limit=gpu_limit,
+            dit_quant=req.dit_quant,
+            attn_quant=req.attn_quant,
+            vae_enc_quant=req.vae_enc_quant,
+            vae_dec_quant=req.vae_dec_quant,
+            cuda_graph=req.cuda_graph,
+            ref_vlm_drop=req.ref_vlm_drop,
+            ref_cache=req.ref_cache,
+            remake_mode="",
+            pins_csv="",
+            keyframe_until=0.0,
+            lora_strength=dp_info_sw["p2_lora_strength"],
+            lora_mode=req.lora_mode,
+            lora2_file="",
+            lora2_strength=1.0,
+            extra_loras=dp_info_sw["p2_extra_loras"],
+            steps=req.steps,
+            sampler=dp_info_sw["p2_sampler"],
+            cfg=eff_cfg,
+            shift=req.shift,
+            knots=valid_knots,
+            spark_mode=p2_spark_sw,
+            spark_tau=None if p2_spark_sw == "off" else req.spark_tau,
+            spark_warmup=None if p2_spark_sw == "off" else req.spark_warmup,
+            spark_min_rows=None if p2_spark_sw == "off" else req.spark_min_rows,
+            step_cache="off",
+            step_cache_thresh=None,
+            text_encoder=req.text_encoder,
+            is_video=True,
+            explicit_vram_budget="" if is_unlimited_sw else vplan["vram_budget"],
+            cli_lora_file=p2_cli_lora_sw,
+            cli_lora2_file="",
+            cli_text_encoder=cli_swap_te,
+            cli_video_vae=cli_swap_vvae,
+            cli_video_vae_decode=cli_swap_vvae_dec,
+            cli_audio_vae=cli_swap_avae,
+            skip_auto_vram_cap=True if is_unlimited_sw else not bool(vplan["vram_budget"]),
+            ram_budget_flags=ram_flags_swap,
+            spark_reblock_reuse=srr_swap,
+            tela_caps=tela_caps_swap,
+        )
+        common_tail_sw = cmd[sw_tail_start:]
+        cmd, dual_pass_cmd_sw, dual_pass_latent_sw, cmd_display_sw = _finalize_dual_pass_commands(
+            cmd_prefix_sw,
+            flags,
+            flags_p2_sw,
+            common_tail_sw,
+            dp_info=dp_info_sw,
+            out_path_str=out_path_str,
+            is_preview=is_preview,
+            upscaler_spec=upscaler_spec,
+        )
+        stage_sizes_sw = _compute_pipeline_stage_sizes(
+            target_size,
+            latent_upscaler_spec="",
+            latent_scale=1.0,
+            upscaler_spec=upscaler_spec,
+            upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
+            upscaler_family=upscaler_fam,
+        )
+        chained_two_pass_sw = False
+        post_upscale_cmd_sw = []
+        stage2_tmp_path_sw = ""
+    else:
+        stage_sizes_sw, chained_two_pass_sw, post_upscale_cmd_sw, stage2_tmp_path_sw, cmd_display_sw = _finalize_chained_upscale_commands(
+            cmd,
+            target_size=target_size,
+            out_path_str=out_path_str,
+            is_preview=is_preview,
+            lu_spec=lu_spec_sw,
+            lu_meta=lu_meta_sw,
+            upscaler_spec=upscaler_spec,
+            upscaler_scale=float(getattr(req, "upscaler_scale", 2.0) or 2.0),
+            upscaler_fam=upscaler_fam,
+            models_args=swap_models_args,
+            doc=doc,
+            cfg=cfg,
+            vplan=vplan,
+            ram_flags=ram_flags_swap,
+            gpu_limit=gpu_limit,
+            crf=int(req.crf if req.crf is not None else 16),
+            pix_fmt=str(req.pix_fmt or "yuv420p"),
+            conflicts=conflicts,
+            preview_val=swap_preview_val,
+            video_codec_flags=vc_flags_sw,
+        )
 
     _enrich_vram_plan_policy(vplan, cmd)
     model_conflicts: list[dict[str, Any]] = []
@@ -2828,7 +3302,21 @@ def compile_swap_plan(
             "size": target_size,
             "stage2_size": stage_sizes_sw["stage2_size"],
             "final_size": stage_sizes_sw["final_size"],
-            "step_desc": _step_desc_from_cmd(cmd),
+            "step_desc": (
+                f"双采 {dp_info_sw['split_step']}+{dp_info_sw['total_steps'] - dp_info_sw['split_step']} 步"
+                if dp_active_sw
+                else _step_desc_from_cmd(cmd)
+            ),
+            "dual_pass_enabled": dp_active_sw,
+            "dual_pass_split_step": dp_info_sw["split_step"] if dp_active_sw else 0,
+            "dual_pass_sigma": dp_info_sw["split_sigma"] if dp_active_sw else None,
+            "dual_pass_sampler": dp_info_sw["p2_sampler"] if dp_active_sw else "",
+            "dual_pass_spark_mode": dp_info_sw["p2_spark_mode"] if dp_active_sw else "",
+            "dual_pass_lora": dp_info_sw["p2_lora"] if dp_active_sw else "none",
+            "dual_pass_extra_loras": [
+                {"file": x["file"], "strength": x["strength"], "mode": x["mode"]}
+                for x in (dp_info_sw["p2_extra_loras"] if dp_active_sw else [])
+            ],
             "chained_post_upscaler": chained_two_pass_sw,
             "frames": frames,
             "cfg": eff_cfg,
@@ -2866,6 +3354,8 @@ def compile_swap_plan(
         extra_fields={
             "post_upscale_cmd": post_upscale_cmd_sw,
             "stage2_tmp_path": stage2_tmp_path_sw,
+            "dual_pass_cmd": dual_pass_cmd_sw,
+            "dual_pass_latent_path": dual_pass_latent_sw,
             "latent_upscaler_meta": lu_meta_sw,
             "model_conflicts": model_conflicts,
         },

@@ -846,6 +846,8 @@ def infer_lora_family(lora: str) -> str:
         return "dwd"
     if "anyflow" in low:
         return "anyflow2"
+    if "dmad" in low:
+        return "dmad"
     if _is_lightx2v_lora(low):
         return "lightx2v"
     if "pika" in low:

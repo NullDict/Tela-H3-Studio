@@ -124,6 +124,14 @@ class VideoSwapSharedMixin(CommonGenMixin, LatentUpscalerMixin, ControlNetMixin)
     window_blend: str = "auto"  # auto | pin[:carry] | average | warmup[:steps[:carry]]
     window_rope: str = "local"  # local | global
     audio_mode: str = "generate"  # generate | forced | custom_file | none
+    # Optional same-resolution two-pass handoff (--stop-after-step -> --canvas + --resume-step)
+    dual_pass_enabled: bool = False
+    dual_pass_split_step: int = 0
+    dual_pass_sampler: str = "euler"
+    dual_pass_spark_mode: str = "off"  # off | on | auto
+    dual_pass_lora: str = "none"
+    dual_pass_lora_strength: float = 1.0
+    dual_pass_extra_loras: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class PromptInpaintMixin(MigratedModel):
@@ -266,6 +274,9 @@ class AnalyzeMediaReq(MigratedModel):
 class AiWritePromptReq(MigratedModel):
     mode: str = "image"  # image | video_standard | video_multiref | video_fl2va
     images: list[str] = []
+    canvas_image: str = ""
+    first_frame_image: str = ""
+    last_frame_image: str = ""
     frame_role: str = ""
     other_refs: list[str] = []
     user_text: str = ""

@@ -2196,14 +2196,54 @@
       toast('当前 Tela 版本没有可用的 AI 写词接口', 'error');
       return;
     }
-    if (isVideo) window.syncVidField?.('prompt', n.data.prompt || '');
-    else window.syncImgField?.('prompt', n.data.prompt || '');
+    const promptText = resolvePrompt(n);
+    const telaState = window.__telaState || createNativeStateProxy(n.type);
+    if (isVideo) {
+      const refs = [
+        ...(n.data.directRefs || []),
+        ...connectedMedia(n, 'refs')
+      ].map(mediaToRef);
+      const first = connectedMedia(n, 'first')[0] || null;
+      const last = connectedMedia(n, 'last')[0] || null;
+      let vMode = n.data.submode || 'standard';
+      if (first || last) vMode = (vMode === 'multiref' && refs.length > 0) ? 'multiref' : 'fl2va';
+      else if (vMode !== 'fl2va' && (refs.length > 1 || refs.some(m => m.media_type === 'video' || m.media_type === 'audio'))) vMode = 'multiref';
+      telaState.video.submode = vMode;
+      telaState.video.multiItems = refs;
+      telaState.video.singlePath = refs[0]?.path || '';
+      telaState.video.singleUrl = refs[0]?.url || '';
+      telaState.video.singleName = refs[0]?.name || '';
+      telaState.video.firstPath = first?.path || '';
+      telaState.video.firstUrl = first?.url || '';
+      telaState.video.firstName = first?.name || '';
+      telaState.video.lastPath = last?.path || '';
+      telaState.video.lastUrl = last?.url || '';
+      telaState.video.lastName = last?.name || '';
+      telaState.video.canvasPath = n.data.canvas?.path || '';
+      telaState.video.seconds = Number(n.data.seconds) || 5;
+      telaState.video.prompt = promptText;
+      window.syncVidField?.('prompt', promptText);
+    } else {
+      const refs = [
+        ...(n.data.directRefs || []),
+        ...connectedMedia(n, 'refs').filter(m => (m.media_type || inferMediaType(m.path)) === 'image')
+      ].map(mediaToRef);
+      telaState.image.submode = n.data.imgSubmode || 'standard';
+      telaState.image.refs = refs;
+      telaState.image.canvasPath = n.data.canvas?.path || '';
+      telaState.image.canvasUrl = n.data.canvas?.url || '';
+      telaState.image.canvasName = n.data.canvas?.name || '';
+      telaState.image.aspect = n.data.aspect || telaState.image.aspect || '';
+      telaState.image.facefix = !!n.data.facefix;
+      telaState.image.prompt = promptText;
+      window.syncImgField?.('prompt', promptText);
+    }
     const original = btn.textContent;
     btn.disabled = true;
     btn.textContent = '扩写中…';
     try {
       await fn(btn);
-      const generated = window.__telaState?.[n.type]?.prompt;
+      const generated = window.__telaState?.[n.type]?.prompt || telaState?.[n.type]?.prompt;
       if (generated && String(generated).trim()) {
         n.data.prompt = String(generated).trim();
         replaceNode(n.id);

@@ -504,16 +504,19 @@ class Phase4FrontendArchitectureTests(unittest.TestCase):
             "js/components/shared-panels.js",
             "js/components/media-prompt.js",
             "js/workspaces/image-upscale.js",
+            "js/workspaces/video-storyboard.js",
             "js/workspaces/video-swap.js",
             "js/components/stage-gallery.js",
+            "js/workspaces/task-drawer.js",
             "js/workspaces/preflight-queue.js",
             "js/workspaces/preset-workshop.js",
+            "js/workspaces/preset-workshop-io.js",
             "js/workspaces/beginner-wizard.js",
             "js/main.js",
         ]
         order = json.loads((js_root / "module_order.json").read_text(encoding="utf-8"))
         self.assertEqual(order, expected_order)
-        self.assertEqual(len(order), 14)
+        self.assertEqual(len(order), 17)
 
         disk_js = sorted(
             fp.relative_to(static_root).as_posix()
