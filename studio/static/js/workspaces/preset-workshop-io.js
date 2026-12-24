@@ -26,6 +26,7 @@ import {
   renderProDualPassBanner,
   syncBeginnerRecipeSelect,
   updateBeginnerSyncBanner,
+  applyDualPassReplayParams,
 } from './video-swap.js';
 import { applyRecipe, renderRecipePills, schedulePreview } from './preflight-queue.js';
 import { applyReframePresetParams } from './video-reframe.js';
@@ -319,10 +320,12 @@ function _pwiApplyLiveTaskSlots(targetTask, s) {
   if (targetTask === 'video') {
     if (['standard', 'multiref', 'fl2va', 'inpaint', 'extend'].includes(s.base.submode)) setVidSubmode(s.base.submode);
     applyReframePresetParams(null, s);
+    applyDualPassReplayParams('video', null, s);
     syncVidField('aspect', s.base.aspect || '16:9'); syncVidField('mp', s.base.mp || '0.98'); syncVidField('audio', s.hardware.audio_mode || 'generate');
   } else if (targetTask === 'swap') {
     state.swap.roleInputMode = s.base.role_input_mode || 'character';
     setSwapEngine(s.base.submode || 'ref2va', { preserveCkpt: true, preserveMp: true, silent: true });
+    applyDualPassReplayParams('swap', null, s);
     syncSwapField('pins', s.base.pins || ''); syncSwapField('keyframeUntil', s.base.keyframe_until ?? 0.9);
     invokeAction('renderSwapDrops'); invokeAction('bwRenderSwapGuideBanners');
   } else if (targetTask === 'image') {

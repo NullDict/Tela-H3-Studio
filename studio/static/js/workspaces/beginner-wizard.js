@@ -11,11 +11,12 @@ import { esc, toast, registerActions, invokeAction, releaseVideoEl, getVideoSize
 import { callApiJson } from '../core/api-stream.js';
 import { setTask, syncLatentUpscale, syncChainedUpscale } from '../components/shared-panels.js';
 import { setImgSubmode, syncImgField, syncUpscaleField } from './image-upscale.js';
-import { setSwapEngine, setSwapCharType, setVidSubmode, syncSwapField, syncVidField, onVidDurPreset, resolveSwapExtraRoles, renderVidDrops } from './video-swap.js';
+import { setSwapEngine, setSwapCharType, setVidSubmode, syncSwapField, syncVidField, onVidDurPreset, resolveSwapExtraRoles, renderVidDrops, applyDualPassReplayParams } from './video-swap.js';
 import { captureDraftPrompt } from '../components/media-prompt.js';
 import { applyMetaParamsToWorkspace, extractLastFrameToVideo, renderGallery, toggleGalleryStar } from '../components/stage-gallery.js';
 import { applySuggestedMediaAspect, _classifyRatioJs } from '../components/media-prompt.js';
 import { applyRecipe, schedulePreview } from './preflight-queue.js';
+import { getReframeTargetInfo, setReframeAspect, renderReframePanel } from './video-reframe.js';
 import {
   pwGetGpuTier,
   pwGetSceneCards,
@@ -224,6 +225,13 @@ function _bwStepSubtitle(t, key) {
   if (key === 'finish') {
     if (t === 'image') return `${st.aspect || '9:16'} · ${getImageSize(st.aspect || '9:16', st.mp || '4mp').replace('x', '×')}`;
     if (t === 'swap') return `${st.aspect || 'auto'} · ${st.durMode === 'full' ? '完整原片' : '5秒试片'}`;
+    const rf = getReframeTargetInfo();
+    if (rf.active) {
+      if (rf.mode === 'erase') {
+        return `${rf.hasSourceMeta ? `原画幅 · ${rf.sizeText}` : '跟随原视频'} · ${rf.durationText}`;
+      }
+      return `${rf.aspect} · ${rf.sizeText} · ${rf.durationText}`;
+    }
     const szTxt = st.aspect === 'auto' ? `自动画幅 · ${st.mp || '0.98'}MP` : `${st.aspect || '16:9'} · ${getVideoSize(st.aspect || '16:9', st.mp || '0.98').replace('x', '×')}`;
     return `${szTxt} · ${st.seconds || 5}秒`;
   }
@@ -337,16 +345,27 @@ function _bwRenderSizePreview(t) {
   const pi = _bwActivePlugins(t);
   const latSc = Number(up.latent_scale) || 2;
   const pixSc = Number(up.pixel_scale) || (pi.pixelModel === 'relayvsr-x4' ? 4 : 2);
-  if (t === 'video' && st.aspect === 'auto') {
+  const rf = t === 'video' ? getReframeTargetInfo() : null;
+  if (rf?.active && rf.mode === 'erase' && !rf.hasSourceMeta) {
+    const parts = [`<span class="bw-sp-val">跟随原视频比例（${esc(rf.durationText)}）</span>`];
+    if (pi.latentActive) parts.push(`<span class="bw-sp-arrow">➔</span><span class="bw-sp-step">二采 ×${latSc}</span>`);
+    if (pi.pixelActive) parts.push(`<span class="bw-sp-arrow">➔</span><span class="bw-sp-step">超分 ×${pixSc}</span>`);
+    return `<div class="bw-size-preview"><span class="bw-sp-lbl">📐 预计成片分辨率</span>${parts.join('')}</div>`;
+  }
+  if (t === 'video' && !rf?.active && st.aspect === 'auto') {
     const curMp = String(st.mp || '0.98');
     const parts = [`<span class="bw-sp-val">跟随原视频比例（按 ${esc(curMp)}MP 档位）</span>`];
     if (pi.latentActive) parts.push(`<span class="bw-sp-arrow">➔</span><span class="bw-sp-step">二采 ×${latSc}</span>`);
     if (pi.pixelActive) parts.push(`<span class="bw-sp-arrow">➔</span><span class="bw-sp-step">超分 ×${pixSc}</span>`);
     return `<div class="bw-size-preview"><span class="bw-sp-lbl">📐 预计成片分辨率</span>${parts.join('')}</div>`;
   }
-  const aspShow = t === 'image' ? (st.aspect || '9:16') : (st.aspect === 'auto' ? (st.vidMeta?.suggested_aspect || '9:16') : (st.aspect || '16:9'));
+  const aspShow = t === 'image'
+    ? (st.aspect || '9:16')
+    : (rf?.active ? rf.aspect : (st.aspect === 'auto' ? (st.vidMeta?.suggested_aspect || '9:16') : (st.aspect || '16:9')));
   const curMp = t === 'image' ? String(st.mp || '4mp').toLowerCase() : String(st.mp || (t === 'swap' ? '0.57' : '0.98'));
-  const baseRaw = t === 'image' ? getImageSize(aspShow, curMp) : getVideoSize(aspShow, curMp);
+  const baseRaw = t === 'image'
+    ? getImageSize(aspShow, curMp)
+    : (rf?.active && rf.rawSize ? rf.rawSize : getVideoSize(aspShow, curMp));
   const baseDisp = baseRaw.replace('x', '×');
   const prefix = (t === 'swap' && st.aspect === 'auto') ? '跟随原视频 · 约 ' : '';
   const parts = [`<span class="bw-sp-val mono">${prefix}${esc(baseDisp)}</span>`];
@@ -378,8 +397,9 @@ function _bwRenderMpGroup(t) {
     ? [['0.5', '🛡️ 省显存'], ['0.57', '⚡ Viggle 标准'], ['0.7', '⚖️ 均衡'], ['0.98', '✨ 高清']]
     : [['0.4', '⚡ 极速试片'], ['0.5', '🛡️ 省显存'], ['0.7', '⚖️ 均衡'], ['0.98', '✨ 高清（推荐）'], ['1.5', '🎬 超清'], ['2.0', '👑 旗舰']];
   if (!list.some(([v]) => v === cur)) list.push([cur, `${cur}MP`]);
-  const isAutoVid = !isSwap && st.aspect === 'auto';
-  const aspShow = isAutoVid ? '16:9' : (st.aspect === 'auto' ? (st.vidMeta?.suggested_aspect || '9:16') : (st.aspect || '16:9'));
+  const rf = !isSwap ? getReframeTargetInfo() : null;
+  const isAutoVid = !isSwap && ((rf?.active && rf.mode === 'erase' && !rf.hasSourceMeta) || (!rf?.active && st.aspect === 'auto'));
+  const aspShow = isAutoVid ? '16:9' : (rf?.active ? rf.aspect : (st.aspect === 'auto' ? (st.vidMeta?.suggested_aspect || '9:16') : (st.aspect || '16:9')));
   return `<div class="bp-intent-group"><div class="lbl">清晰度 / 分辨率</div><div class="bp-intent-row bw-inline-row">${list.map(([v, l]) => `<button type="button" class="bp-pill-btn bw-mp-pill ${cur === v ? 'active' : ''}" onclick="pwBegSetField('${t}','mp','${v}')"><span>${l}</span><span class="bw-mp-px mono">${esc(isAutoVid ? `${v}MP` : getVideoSize(aspShow, v).replace('x', '×'))}</span></button>`).join('')}</div></div>`;
 }
 
@@ -397,18 +417,21 @@ function _bwRenderIntentCard(t, stepNum) {
     const variantRow = pi.allowVariants.length > 1
       ? `<div class="bp-intent-group"><div class="lbl">生成档位</div><div class="bp-intent-row">${pi.allowVariants.map(v => `<button type="button" class="bp-pill-btn ${curPresetId === v.id ? 'active' : ''}" onclick="bwPickBegVariant('video','${esc(v.id)}')">${esc(v.pill)}</button>`).join('')}</div></div>`
       : '';
+    const rf = getReframeTargetInfo();
+    const curAsp = rf.active && rf.mode === 'outpaint' ? rf.aspect : st.aspect;
     const aspects = [
       ...(sub === 'extend' ? [['auto', '🔗 跟随原视频（推荐）']] : []),
       ['16:9', '🖥️ 横屏 16:9'], ['9:16', '📱 竖屏 9:16'], ['21:9', '🎬 宽屏 21:9'], ['1:1', '⬜ 方形 1:1'],
+      ...(rf.active && rf.mode === 'outpaint' ? [['4:3', '📺 经典 4:3'], ['3:4', '📄 竖版 3:4']] : []),
     ];
     const durs = [[5, '5 秒'], [10, '10 秒'], [15, '15 秒']];
     return `<div class="card stack" style="gap:14px;">
       <div class="step-hd" style="margin-bottom:0;"><div class="step-t"><span class="step-n">${stepNum}</span>画幅、分辨率与时长</div><span class="sub">选好后直接点下方开始生成</span></div>
       ${sumBar}
-      <div class="bp-intent-group"><div class="lbl">画面方向</div><div class="bp-intent-row">${aspects.map(([v, l]) => `<button type="button" class="bp-pill-btn ${st.aspect === v ? 'active' : ''}" onclick="pwBegSetField('video','aspect','${v}')">${l}</button>`).join('')}</div></div>
+      ${rf.active && rf.mode === 'erase' ? `<div class="bp-intent-group"><div class="lbl">画面方向</div><div class="sub">救片模式自动跟随原视频画幅（${esc(rf.sizeText)} · ${esc(rf.durationText)}）</div></div>` : `<div class="bp-intent-group"><div class="lbl">画面方向</div><div class="bp-intent-row">${aspects.map(([v, l]) => `<button type="button" class="bp-pill-btn ${curAsp === v ? 'active' : ''}" onclick="pwBegSetField('video','aspect','${v}')">${l}</button>`).join('')}</div></div>`}
       ${_bwRenderMpGroup('video')}
       ${_bwRenderSizePreview('video')}
-      <div class="bp-intent-group"><div class="lbl">视频时长</div><div class="bp-intent-row">${durs.map(([v, l]) => `<button type="button" class="bp-pill-btn ${Number(st.seconds) === v ? 'active' : ''}" onclick="pwBegSetField('video','seconds',${v})">${l}</button>`).join('')}</div></div>
+      ${rf.active ? `<div class="bp-intent-group"><div class="lbl">视频时长</div><div class="sub">自动匹配原视频时长（${esc(rf.durationText)}）</div></div>` : `<div class="bp-intent-group"><div class="lbl">视频时长</div><div class="bp-intent-row">${durs.map(([v, l]) => `<button type="button" class="bp-pill-btn ${Number(st.seconds) === v ? 'active' : ''}" onclick="pwBegSetField('video','seconds',${v})">${l}</button>`).join('')}</div></div>`}
       ${variantRow}
       ${_bwRenderPluginToggles('video', false)}
     </div>`;
@@ -679,9 +702,18 @@ export function pwWizToggleOptMedia(t) {
 
 export function pwBegSetField(t, field, val) {
   if (t === 'video') {
-    if (field === 'aspect') syncVidField('aspect', val);
-    else if (field === 'mp') syncVidField('mp', val);
-    else if (field === 'seconds') onVidDurPreset('b', String(val));
+    const inReframe = state.video.submode === 'inpaint' && (state.video.reframeMode === 'outpaint' || state.video.reframeMode === 'erase');
+    if (field === 'aspect') {
+      if (inReframe && state.video.reframeMode === 'outpaint') {
+        setReframeAspect(val);
+        _bwSaveLast(t);
+        return;
+      }
+      syncVidField('aspect', val);
+    } else if (field === 'mp') {
+      syncVidField('mp', val);
+      if (inReframe) renderReframePanel();
+    } else if (field === 'seconds') onVidDurPreset('b', String(val));
     else if (field === 'audio') syncVidField('audio', val);
   } else if (t === 'swap') {
     if (field === 'aspect') syncSwapField('aspect', val);
@@ -734,6 +766,9 @@ export function bwPickBegVariant(t, variantId) {
   const hit = pi.allowVariants.find(v => v.id === variantId);
   if (!hit) return;
   state[t].activePreset = pwApplyVariantToPreset(ap, variantId);
+  if (t === 'video' || t === 'swap') {
+    applyDualPassReplayParams(t, state[t].activePreset?.params, state[t].activePreset?.slots);
+  }
   _bwSaveLast(t);
   renderBeginnerPresetDocks();
   schedulePreview(true);
@@ -765,6 +800,7 @@ export function pwApplyPresetToBeginner(t, presetId, opts = {}) {
     const sub = compiled.slots.base.submode || 'standard';
     if (['standard', 'fl2va', 'multiref', 'inpaint', 'extend'].includes(sub)) setVidSubmode(sub);
     invokeAction('applyReframePresetParams', compiled.params, compiled.slots);
+    applyDualPassReplayParams('video', compiled.params, compiled.slots);
     if (sub === 'extend') syncVidField('aspect', 'auto');
     else if (state.video.aspect === 'auto') syncVidField('aspect', (compiled.slots.base.aspect && compiled.slots.base.aspect !== 'auto') ? compiled.slots.base.aspect : '16:9');
     if (compiled.slots.base.mp) syncVidField('mp', String(compiled.slots.base.mp));
@@ -774,6 +810,7 @@ export function pwApplyPresetToBeginner(t, presetId, opts = {}) {
   } else if (t === 'swap' && compiled.params.swap_engine) {
     state.swap.roleInputMode = compiled.slots.base.role_input_mode || 'character';
     setSwapEngine(compiled.params.swap_engine, { preserveCkpt: true, preserveMp: true, silent: true });
+    applyDualPassReplayParams('swap', compiled.params, compiled.slots);
     syncSwapField('pins', compiled.slots.base.pins || '');
     if (compiled.slots.base.mp) syncSwapField('mp', String(compiled.slots.base.mp));
     syncSwapField('keyframeUntil', compiled.slots.base.keyframe_until ?? 0.9);
@@ -1047,15 +1084,6 @@ export function bwReuseLbMeta() {
   }
   applyMetaParamsToWorkspace(kind, rawParams);
   if (['video', 'swap', 'image'].includes(kind)) {
-    const pSub = kind === 'video' ? String(rawParams.video_submode || state.video.submode || 'standard') : '';
-    if (kind === 'video' && pSub && state.video.activePreset) {
-      const ap = state.video.activePreset;
-      state.video.activePreset = {
-        ...ap,
-        slots: { ...(ap.slots || {}), base: { ...(ap.slots?.base || {}), submode: pSub, prefer_role: pSub === 'multiref' ? 'ref2va' : (pSub === 'fl2va' ? 'fl2va' : (ap.slots?.base?.prefer_role || 'auto_submode')) } },
-        params: { ...(ap.params || {}), video_submode: pSub },
-      };
-    }
     _bwState.step[kind] = 'prompt';
     renderBeginnerPresetDocks();
     bwRenderSwapGuideBanners();
@@ -1256,6 +1284,9 @@ function _bwRestoreSavedTask(t, saved) {
   const pi = pwPluginInfo(ap.slots);
   if (saved.variantId && saved.variantId !== ap.slots?.sampling?.preset && pi.allowVariants.some(v => v.id === saved.variantId)) {
     state[t].activePreset = pwApplyVariantToPreset(ap, saved.variantId);
+    if (t === 'video' || t === 'swap') {
+      applyDualPassReplayParams(t, state[t].activePreset?.params, state[t].activePreset?.slots);
+    }
   }
   const curPi = pwPluginInfo(state[t].activePreset?.slots);
   if (saved.begPlugins && state[t].begPlugins) {

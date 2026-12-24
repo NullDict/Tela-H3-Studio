@@ -6,6 +6,31 @@ All notable changes to **Tela Studio** are documented in this file.
 
 ---
 
+## v0.5.9 (2026-12-24)
+
+### Infinite Canvas Upgraded to `v1.0.12`
+- **Built-in Infinite Canvas Synced to `v1.0.12` (thanks [@Alice414](https://github.com/Alice414))**:
+  - Pulled SHA-256 verified Infinite Canvas `v1.0.12` from `Alice414/tela-infinite-canvas` after security & Studio integration audits, preserving `resumeRunningNodes()` (Issue #87) and `flex-shrink` scroll hardening (Issue #88).
+  - Added **Free Canvas / Config Center dual mode**, **JSON preset import** (`.tela-preset.json` / bundle / ComfyUI workflow), and **missing model & LoRA red-text diagnostics** with a direct jump to Tela Model Manager.
+  - Foolproof mode now exposes only core generation controls (aspect, MP, duration, count, seed, seed mode); fixed zoom percentage display, `Ctrl+Z` undo, Config Center highlight cleanup on cancel, preset LoRA / Dual-Pass Pass-2 mapping, and batch node creation speed.
+  - Multi-image inpaint picker list, local mask save & auto-backfill, multi-select node alignment & grouping, and node title / group rename fixes.
+
+### Deep Reliability & Correctness Audit Fixes (16 Items + 7-Round Verification)
+- **Startup & Transactional Settings Persistence**:
+  - Fixed cold-start `NameError` (`apply_tela_bin_dir`) when a custom `tela_bin_dir` is saved; unified atomic config, process env, and Windows registry (`TELA_MODELS`) persistence with rollback across Settings, `/api/setup-comfyui`, `/api/setup-newbie`, and `/api/download-bundle`.
+- **Stage-2 Media Integrity & RelayVSR Chunking Protection**:
+  - Replaced `-shortest` with video-timeline audio capping so short audio tracks never truncate RelayVSR chunked video; added frame-accurate zero-overlap & custom-overlap chunk splitting with explicit 5% tail-tolerance logging and compiler-annotated standalone upscale detection (`pixel_upscale_meta`).
+  - Hardened Stage-2 output verification with actual decoded-frame & display-timestamp (PTS) coverage checks (VFR-safe; intercepts faststart-truncated MP4s and dropped leading keyframes) and per-track multi-audio validation aligned to the chunked video-duration intersection (preventing false rejection when source audio exceeds video length on legacy chunked engines while rejecting real truncation/dropped tracks).
+  - Preserves completed Stage-1 outputs under collision-free `*_stage1_saved.mp4` paths on Stage-2 failure, unverified probe, or manual cancellation, with distinct status badges and direct History view / send-to-upscale actions.
+- **Queue Concurrency, Auto-Shutdown & Batch Seed Fidelity**:
+  - Decoupled worker completion from task-history persistence and locked worker handoff/cleanup so history I/O errors or thread exit races can never stall or overlap serial queue execution.
+  - Separated "disable future auto-shutdown" from "cancel active OS shutdown" with visible failure/retry prompts when OS cancellation fails, and saved per-item incrementing batch seeds for accurate History reruns.
+- **Preflight Isolation, Parameter Replay & UI Polish**:
+  - Froze task/mode/payload epochs during preflight so switching workspaces mid-check cancels stale submissions; fixed Storyboard global reference/audio replay (`shotsRefs`) and full-parameter replay for ReFrame outpaint/erase, Dual-Pass (steps/knots/split step), SeedVR2 vs RelayVSR upscaler slots, and RelayVSR chunk settings across Pro and Beginner modes.
+  - Fixed `#` and space handling in task output URLs and Canvas asset export; fixed Image Inpaint mask editor modal visibility (`.mask`), stale Upscale input thumbnails, out-of-order History filter responses, Beginner ReFrame aspect summary sync, and 1280×720 hardware dock auto-collapse.
+
+---
+
 ## v0.5.8 (2026-12-23)
 
 ### Native Video Outpaint (ReFrame), Dual-Pass Handoff & Preset Workshop

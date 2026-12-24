@@ -1,7 +1,7 @@
-# Tela Studio v0.5.8
+# Tela Studio v0.5.9
 
 [![Language: English | 简体中文 | 繁體中文](https://img.shields.io/badge/Language-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blue)](#language-support--多语言支持)
-[![Release: v0.5.8](https://img.shields.io/badge/Release-v0.5.8-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
+[![Release: v0.5.9](https://img.shields.io/badge/Release-v0.5.9-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
 [![Engine: tela v0.5.26 / main](https://img.shields.io/badge/Best%20Engine-tela%20v0.5.26%20%2F%20main-10B981)](https://github.com/sfumato-ai/tela/releases)
 
 **English** | [简体中文](./README.zh-CN.md) | [Changelog](./CHANGELOG.md)
@@ -23,7 +23,16 @@ Tela Studio is an unofficial local web workbench for [sfumato-ai/tela](https://g
 - Switching languages affects presentation only — model identifiers, user prompts, CLI flags, and generation payloads stay 100% identical.
 - See the [localization guide](./docs/I18N.md) for the i18n architecture, `tools/audit_i18n.py` maintenance workflow, and adding new languages.
 
-## What's New in v0.5.8
+## What's New in v0.5.9
+
+- **Infinite Canvas Upgraded to `v1.0.12` (thanks [@Alice414](https://github.com/Alice414))**:
+  - Synced SHA-256 & security-audited Infinite Canvas **`v1.0.12`** (Free Canvas / Config Center dual mode, JSON preset import, missing model/LoRA red-text warnings with direct jump to Model Manager, streamlined foolproof controls, multi-image inpaint picker + local mask save/backfill, multi-select align & grouping, and `Ctrl+Z` / zoom / Dual-Pass Pass-2 mapping fixes) while preserving Studio `v0.5.6`'s `resumeRunningNodes()` (Issue #87) and `flex-shrink` hardening (Issue #88).
+- **Full-Stack Reliability Audit Hardening (16 Items + 7-Round Verification)**:
+  - **Startup & Settings Atomicity**: Fixed custom `tela_bin_dir` cold-start `NameError`, and unified transactional config / env / Windows registry rollback across Settings and setup/download routes.
+  - **Stage-2 Media & Audio Protection**: Fixed short-audio truncation in RelayVSR chunking, frame-accurate zero/custom-overlap splitting, standalone `render` upscale chunk routing, decoded-frame/PTS Stage-2 verification (catching faststart truncation & dropped leading keyframes), multi-track audio verification aligned to chunked video-duration intersection, and collision-free Stage-1 preservation (`*_stage1_saved.mp4`) with History actions across failures, unverified probes, and cancellations.
+  - **Queue, Auto-Shutdown & Replay Fidelity**: Hardened serial queue worker handoff & history write-error resilience, clear OS auto-shutdown cancel-failure retries, per-item incrementing batch seeds, frozen preflight submission epochs, complete Pro/Beginner parameter replay (ReFrame, Dual-Pass, Storyboard `shotsRefs`, SeedVR2/RelayVSR), `#`-filename URL/Canvas export fixes, Inpaint modal visibility, History out-of-order response guard, and 1280×720 hardware dock auto-collapse.
+
+### Earlier in v0.5.8
 
 - **Native Video Outpaint (ReFrame) & Local Erase/Replace Rescue**:
   - Added a Clean-Room **ReFrame** workspace supporting multi-aspect outpainting (16:9 / 9:16 / 1:1 / 21:9, etc.), free offsets, local mask erase/replace rescue, automatic 32px alignment, and on-demand `H3-ReFrame` LoRA downloads via ModelScope / HuggingFace.

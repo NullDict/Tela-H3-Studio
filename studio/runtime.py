@@ -409,6 +409,7 @@ class TaskManager:
         self.log(f"▶ 开始任务：{title} (类型={kind})")
         self.log(f"[调试信息] Python={sys.executable} | 工作目录={app_attr('ROOT_DIR', ROOT_DIR)}")
         status = "done"
+        preserved_s1: dict[str, Any] | None = None
         try:
             res = target_fn(*target_args)
             if self.cancel_flag:
@@ -424,10 +425,16 @@ class TaskManager:
         except RuntimeError as exc:
             status = "canceled" if self.cancel_flag else "failed"
             self.last_error = "任务已手动取消" if self.cancel_flag else str(exc)
+            ps1 = getattr(exc, "preserved_stage1", None)
+            if isinstance(ps1, dict):
+                preserved_s1 = dict(ps1)
             self.log(f"❌ 任务未完成：{self.last_error}")
         except Exception as exc:
             status = "canceled" if self.cancel_flag else "failed"
             self.last_error = "任务已手动取消" if self.cancel_flag else str(exc)
+            ps1 = getattr(exc, "preserved_stage1", None)
+            if isinstance(ps1, dict):
+                preserved_s1 = dict(ps1)
             self.log(f"❌ 程序内部异常：{self.last_error}")
             for tb_line in traceback.format_exc().splitlines():
                 if tb_line.strip():
@@ -443,7 +450,7 @@ class TaskManager:
                     self.progress_text = f"总耗时 {elapsed_text} · 已中止"
                 else:
                     self.progress_text = f"总耗时 {elapsed_text}"
-        return {
+        out_payload: dict[str, Any] = {
             "status": status,
             "result": self.last_result,
             "error": self.last_error,
@@ -451,6 +458,9 @@ class TaskManager:
             "elapsed_text": fmt_elapsed(self.elapsed_sec),
             "progress_text": self.progress_text,
         }
+        if preserved_s1:
+            out_payload["preserved_stage1"] = preserved_s1
+        return out_payload
 
     def start_task(self, task_type: str, title: str, target_fn, *args) -> None:
         """Exclusive entry point for system maintenance tasks (env_fix / download / quantize / update)."""

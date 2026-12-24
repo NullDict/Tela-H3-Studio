@@ -1469,6 +1469,11 @@ html[data-theme="dark"] .bp-source-badge.origin-comfy { color: #6EE7B7; }
   margin: 0 auto;
   padding: 16px 20px 36px;
 }
+@media (max-width: 1400px) {
+  #beginnerView.bw-shell {
+    padding-right: 38px;
+  }
+}
 #beginnerView.bw-shell.hidden {
   display: none !important;
 }

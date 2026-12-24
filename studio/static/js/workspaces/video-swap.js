@@ -1275,6 +1275,170 @@ export function disableProDualPass() {
   toast('已关闭同分辨率双采接力');
 }
 
+export function applyDualPassReplayParams(kind, p, slots = null) {
+  if (!state[kind]) return;
+  const sd = slots?.dual_pass || null;
+  if (p?.dual_pass_enabled || sd?.enabled) {
+    const rawExtra = p?.dual_pass_extra_loras ?? sd?.pass2_extra_loras;
+    const rawLoraStr = p?.dual_pass_lora_strength ?? sd?.pass2_lora_strength;
+    state[kind].dualPass = {
+      enabled: true,
+      splitStep: Math.round(Number(p?.dual_pass_split_step ?? sd?.split_step) || 0),
+      sampler: String(p?.dual_pass_sampler || sd?.pass2_sampler || 'euler'),
+      sparkMode: String(p?.dual_pass_spark_mode || sd?.pass2_spark_mode || 'off'),
+      lora: String(p?.dual_pass_lora ?? sd?.pass2_lora ?? 'none'),
+      loraStrength: rawLoraStr != null ? Number(rawLoraStr) : 1.0,
+      extraLoras: Array.isArray(rawExtra)
+        ? rawExtra.filter(x => x && x.file).map(x => ({ ...x }))
+        : [],
+    };
+  } else {
+    state[kind].dualPass = {
+      enabled: false,
+      splitStep: 0,
+      sampler: 'euler',
+      sparkMode: 'off',
+      lora: 'none',
+      loraStrength: 1.0,
+      extraLoras: [],
+    };
+  }
+  if (kind === 'video') renderProDualPassBanner();
+}
+
+export function syncActivePresetFromReplay(kind, p) {
+  if (!['video', 'swap', 'image'].includes(kind) || !state[kind]?.activePreset || !p || typeof p !== 'object') return;
+  const ap = state[kind].activePreset;
+  const nextSlots = { ...(ap.slots || {}) };
+  const nextParams = { ...(ap.params || {}) };
+  nextSlots.sampling = { ...(ap.slots?.sampling || {}) };
+
+  const hasKnots = 'knots' in p;
+  const rawKnots = p.knots != null ? String(p.knots).trim() : '';
+  const hasSteps = 'steps' in p && p.steps != null;
+  const rawSteps = hasSteps ? Math.round(Number(p.steps) || 0) : null;
+  if (rawKnots) {
+    nextParams.knots = rawKnots;
+    nextParams.steps = 0;
+    nextSlots.sampling.knots = rawKnots;
+    nextSlots.sampling.steps = 0;
+  } else if ((rawSteps != null && rawSteps > 0) || (hasKnots && !rawKnots)) {
+    nextParams.knots = '';
+    nextSlots.sampling.knots = '';
+    if (rawSteps != null) {
+      nextParams.steps = rawSteps;
+      nextSlots.sampling.steps = rawSteps;
+    }
+  } else if (rawSteps != null) {
+    nextParams.steps = rawSteps;
+    nextSlots.sampling.steps = rawSteps;
+  }
+
+  const copyKeys = [
+    'sampler', 'cfg', 'shift', 'spark_mode', 'spark_tau', 'spark_warmup', 'spark_min_rows',
+    'spark_reblock_reuse', 'ref_cache', 'step_cache', 'spectral', 'window_mode',
+    'checkpoint', 'dit_quant', 'attn_quant', 'vae_dec_quant',
+    'lora', 'lora_strength', 'lora2', 'lora2_strength',
+    'refiner_residency', 'metadata_mode',
+    'upscaler', 'upscaler_scale', 'upscaler_detail', 'upscaler_color_fix', 'upscaler_tile',
+    'latent_upscaler', 'latent_upscaler_mode', 'latent_upscaler_scale', 'latent_upscaler_denoise',
+  ];
+  for (const k of copyKeys) {
+    if (k in p && p[k] !== undefined) nextParams[k] = p[k];
+  }
+  if ('extra_loras' in p && Array.isArray(p.extra_loras)) {
+    nextParams.extra_loras = p.extra_loras.filter(x => x && x.file).map(x => ({ ...x }));
+  }
+  if ('dwd_adapter' in p) {
+    const dv = String(p.dwd_adapter || '');
+    nextParams.dwd_adapter = dv;
+    nextSlots.sampling.dwd_adapter = dv;
+  } else if (p.dual_pass_enabled) {
+    nextParams.dwd_adapter = '';
+    nextSlots.sampling.dwd_adapter = '';
+  }
+
+  if (kind === 'video') {
+    const pSub = String(p.video_submode || state.video.submode || 'standard');
+    const rmVal = (pSub === 'inpaint' && (state.video.reframeMode === 'outpaint' || state.video.reframeMode === 'erase'))
+      ? state.video.reframeMode
+      : '';
+    nextSlots.base = {
+      ...(ap.slots?.base || {}),
+      submode: pSub,
+      reframe_mode: rmVal,
+      prefer_role: pSub === 'multiref' ? 'ref2va' : (pSub === 'fl2va' ? 'fl2va' : (ap.slots?.base?.prefer_role || 'auto_submode')),
+    };
+    nextParams.video_submode = pSub;
+    nextParams.reframe_mode = rmVal;
+    const wasReframe = ap.params?.reframe_mode === 'outpaint' || ap.params?.reframe_mode === 'erase' || ap.slots?.base?.reframe_mode === 'outpaint' || ap.slots?.base?.reframe_mode === 'erase';
+    if (pSub !== 'inpaint' && wasReframe) {
+      if (!('lora' in p) && String(nextParams.lora || '').toLowerCase().includes('reframe')) nextParams.lora = 'auto';
+      if (!('lora2' in p)) nextParams.lora2 = '';
+    }
+  } else if (kind === 'swap' && 'swap_engine' in p && p.swap_engine) {
+    nextParams.swap_engine = String(p.swap_engine);
+  }
+
+  if (kind === 'video' || kind === 'swap') {
+    const dp = state[kind].dualPass || {};
+    nextSlots.dual_pass = {
+      ...(ap.slots?.dual_pass || {}),
+      enabled: !!dp.enabled,
+      split_step: Math.round(Number(dp.splitStep) || 0),
+      pass2_sampler: String(dp.sampler || 'euler'),
+      pass2_spark_mode: String(dp.sparkMode || 'off'),
+      pass2_lora: String(dp.lora || 'none'),
+      pass2_lora_strength: Number(dp.loraStrength ?? 1.0),
+      pass2_extra_loras: Array.isArray(dp.extraLoras) ? dp.extraLoras.map(x => ({ ...x })) : [],
+    };
+    nextParams.dual_pass_enabled = !!dp.enabled;
+    nextParams.dual_pass_split_step = Math.round(Number(dp.splitStep) || 0);
+    nextParams.dual_pass_sampler = String(dp.sampler || 'euler');
+    nextParams.dual_pass_spark_mode = String(dp.sparkMode || 'off');
+    nextParams.dual_pass_lora = String(dp.lora || 'none');
+    nextParams.dual_pass_lora_strength = Number(dp.loraStrength ?? 1.0);
+    nextParams.dual_pass_extra_loras = Array.isArray(dp.extraLoras) ? dp.extraLoras.map(x => ({ ...x })) : [];
+  }
+
+  if ('upscaler' in p || 'latent_upscaler' in p) {
+    const prevBp = state[kind].begPlugins || { latent: false, pixel: false };
+    const nextUp = { ...(ap.slots?.upscale || {}) };
+    let pixOn = !!prevBp.pixel;
+    let latOn = !!prevBp.latent;
+    if ('upscaler' in p) {
+      const rawPix = String(p.upscaler || 'off').trim();
+      pixOn = !!(rawPix && rawPix !== 'off');
+      if (pixOn) {
+        nextUp.pixel = rawPix;
+        nextUp.pixel_enabled = true;
+      } else {
+        nextUp.pixel_enabled = false;
+      }
+      if (p.upscaler_scale != null) nextUp.pixel_scale = Number(p.upscaler_scale);
+      if (p.upscaler_detail != null) nextUp.pixel_detail = Number(p.upscaler_detail);
+      if (p.upscaler_color_fix) nextUp.pixel_color_fix = p.upscaler_color_fix;
+      if (p.upscaler_tile != null) nextUp.pixel_tile = Math.round(Number(p.upscaler_tile) || 0);
+    }
+    if (kind !== 'image' && ('latent_upscaler' in p)) {
+      const rawLat = String(p.latent_upscaler || 'off').trim();
+      latOn = !!(rawLat && rawLat !== 'off');
+      if (latOn) {
+        nextUp.latent = rawLat;
+        nextUp.latent_enabled = true;
+      } else {
+        nextUp.latent_enabled = false;
+      }
+      if (p.latent_upscaler_mode) nextUp.latent_mode = p.latent_upscaler_mode;
+      if (p.latent_upscaler_scale != null) nextUp.latent_scale = Number(p.latent_upscaler_scale) || 2;
+      if (p.latent_upscaler_denoise != null) nextUp.latent_denoise = Number(p.latent_upscaler_denoise);
+    }
+    nextSlots.upscale = nextUp;
+    state[kind].begPlugins = { latent: latOn, pixel: pixOn };
+  }
+  state[kind].activePreset = { ...ap, slots: nextSlots, params: nextParams };
+}
+
 /* ================= VIDEO DROPS, STORYBOARD SHOTS, REFS & AI PROMPT ================= */
 
 export function renderVidDrops() {

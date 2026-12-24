@@ -221,7 +221,7 @@ function createFrontendEnv() {
 test('Deliverable 1: compat polyfills, 8s boot watchdog & resilient openModal', async () => {
   const html = read('studio/static/index.html');
   const compatIdx = html.indexOf('<script data-compat-init>');
-  const i18nIdx = html.indexOf('<script src="/static/i18n.js?v=0.5.8">');
+  const i18nIdx = html.indexOf('<script src="/static/i18n.js?v=0.5.9">');
   assert.ok(compatIdx > 0 && compatIdx < i18nIdx, 'compat script must load before i18n.js');
 
   const compatCode = html.match(/<script data-compat-init>([\s\S]*?)<\/script>/)[1];
@@ -472,7 +472,7 @@ test('Deliverable 6: swap <Picture 2..7> roles, sceneNote, payload, AI watch/pol
 
 test('v0.5.4 anti-resale notice, non-dismissible integrity alarm, 403 intercept & v0.5.22 controls', async () => {
   const html = read('studio/static/index.html');
-  assert.ok(html.includes('<title>Tela Studio v0.5.8</title>'));
+  assert.ok(html.includes('<title>Tela Studio v0.5.9</title>'));
   assert.ok(html.includes('id="topOfficialBadge"'));
   assert.ok(html.includes('id="officialNoticeModal"'));
   assert.ok(html.includes('id="integrityAlarmModal"'));
@@ -491,7 +491,7 @@ test('v0.5.4 anti-resale notice, non-dismissible integrity alarm, 403 intercept 
   assert.ok(html.includes('⭐ 点亮 Star'));
   assert.ok(html.includes('✓ 校验通过'));
   assert.ok(html.includes('id="officialAuthorAvatar"'));
-  assert.ok(html.includes('/static/assets/author_avatar.png?v=0.5.8'));
+  assert.ok(html.includes('/static/assets/author_avatar.png?v=0.5.9'));
   assert.ok(html.includes('https://space.bilibili.com/89585027'));
   assert.ok(html.includes('https://xhslink.com/o/1JMscTuyXQg'));
   assert.ok(html.includes('https://github.com/panxxpan/Tela-H3-Studio'));
@@ -1506,7 +1506,7 @@ test('UI audit: flex-shrink scroll hardening, CSS tokens, 30-LoRA ss-align-top f
 test('v0.5.6 UI: Storyboard global audio reference (<Audio 1>) & Infinite Canvas resumeRunningNodes recovery', async () => {
   const html = read('studio/static/index.html');
   assert.ok(html.includes("pickFile('shotsGlobalAudio')"));
-  assert.ok(html.includes('v0.5.8'));
+  assert.ok(html.includes('v0.5.9'));
   assert.ok(html.includes('v0.5.26'));
 
   const env = createFrontendEnv();

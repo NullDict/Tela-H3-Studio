@@ -1,7 +1,7 @@
-# Tela Studio v0.5.8
+# Tela Studio v0.5.9
 
 [![多语言支持 / Language Support: English · 简体中文 · 繁體中文](https://img.shields.io/badge/Language-EN%20%7C%20%E7%AE%80%E4%BD%93%20%7C%20%E7%B9%81%E9%AB%94-blue)](#多语言支持--language-support)
-[![Release: v0.5.8](https://img.shields.io/badge/Release-v0.5.8-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
+[![Release: v0.5.9](https://img.shields.io/badge/Release-v0.5.9-2563EB)](https://github.com/panxxpan/Tela-H3-Studio/releases)
 [![最佳兼容引擎: tela v0.5.26 / main](https://img.shields.io/badge/Best%20Engine-tela%20v0.5.26%20%2F%20main-10B981)](https://github.com/sfumato-ai/tela/releases)
 
 [English](./README.md) | **简体中文** | [完整更新日志](./CHANGELOG.zh-CN.md)
@@ -23,7 +23,16 @@ Tela Studio 的**新手模式**和**专业模式**均支持简体中文、繁體
 - 语言切换仅影响界面显示，模型标识、用户提示词、CLI 参数和推理载荷保持完全一致。
 - 了解本地化架构、上游更新后的翻译审计流程及添加新语言的方法，请参阅[本地化文档](./docs/I18N.md)。
 
-## 最新更新（v0.5.8）
+## 最新更新（v0.5.9）
+
+- **内置无限画布升级至 `v1.0.12`（感谢 [@Alice414](https://github.com/Alice414)）**：
+  - 拉取经 SHA-256 与安全/冲突双校验的 **`v1.0.12`**（自由画布 / 配置中心双模式、JSON 配置导入、缺失模型与 LoRA 红字检测直达模型管家、防呆精简参数、局部重绘多图选择与蒙版本地另存回填、多选对齐建组，以及缩放 / `Ctrl+Z` / 双采二段映射与批量建图提速修复），完整保留 `resumeRunningNodes()`（Issue #87）与 `flex-shrink` 加固（Issue #88）。
+- **全栈稳定性深度审计修复（16 项核心问题 + 7 轮验收闭环）**：
+  - **启动与设置事务一致性**：修复配置自定义 `tela_bin_dir` 后冷启动报错的 P0 阻断；统一设置中心与 ComfyUI/新手初始化/整包下载的配置文件、进程环境及 Windows 注册表原子保存与失败回滚。
+  - **二阶段成片与音轨保护**：修复 RelayVSR 分段短音轨截断、精准切帧与独立超分分段识别；升级二阶段落盘校验为解码帧/PTS 覆盖校验（拦截半截截断与首关键帧丢失）及分段视频时长交集对齐的多音轨逐轨比对；异常、未校验与取消场景均防重名保留阶段 1 原片（`*_stage1_saved.mp4`）并在历史面板提供直达入口。
+  - **队列、关机与回填保真**：加固串行队列线程交接与历史写盘容错、区分关闭未来自动关机与撤销当前系统计划、落盘递增批次真实种子、预检请求冻结防串台、补齐专业/新手全参数回填（扩画/双采/故事板全局素材/超分模型与分段），并修复含 `#` 路径链接与导出、生图遮罩弹窗、超分旧缩略图残留、历史筛选乱序与 1280×720 硬件浮层避让。
+
+### v0.5.8 更新要点
 
 - **原生视频扩画（ReFrame）与局部擦除/替换救场**：
   - 新增 Clean-Room「视频扩画」工作区（16:9 / 9:16 / 1:1 / 21:9 等画幅外扩、自由偏移、局部涂抹擦除/替换救场、自动 32px 对齐，支持 ModelScope / HuggingFace 按需拉取 `H3-ReFrame` LoRA）。

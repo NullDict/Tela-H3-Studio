@@ -27,8 +27,8 @@ from studio.services import generation_runner, model_env_ops
 
 class V058UpdatesTests(unittest.TestCase):
     def test_best_tela_version_and_0526_capabilities(self) -> None:
-        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.8")
-        self.assertEqual(core_context.STUDIO_VERSION, "0.5.8")
+        self.assertEqual(studio_app.STUDIO_VERSION, "0.5.9")
+        self.assertEqual(core_context.STUDIO_VERSION, "0.5.9")
         self.assertEqual(studio_app.BEST_TELA_VERSION, "0.5.26")
         self.assertEqual(core_context.BEST_TELA_VERSION, "0.5.26")
         caps_24 = hardware_doctor.compute_tela_capabilities("0.5.24", probe_cli=False)

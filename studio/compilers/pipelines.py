@@ -574,6 +574,26 @@ def _finalize_dual_pass_commands(
     return cmd_p1, cmd_p2, latent_path, cmd_display
 
 
+def _build_pixel_upscale_meta(cmd: list[str], *, upscaler_family: str) -> dict[str, Any]:
+    """Records explicit standalone pixel-upscale metadata and I/O arg indices on a compiled plan."""
+    in_idx = -1
+    out_idx = -1
+    for idx in range(len(cmd) - 1):
+        tok = str(cmd[idx])
+        if tok in ("-i", "--input") and in_idx < 0:
+            in_idx = idx + 1
+        elif tok in ("-o", "--output"):
+            out_idx = idx + 1
+    fam_low = str(upscaler_family or "").strip().lower()
+    return {
+        "is_standalone": True,
+        "is_relayvsr": fam_low == "relayvsr",
+        "upscaler_family": fam_low,
+        "input_index": in_idx,
+        "output_index": out_idx,
+    }
+
+
 def _build_compiled_plan_envelope(
     *,
     cmd: list[str],
@@ -590,7 +610,14 @@ def _build_compiled_plan_envelope(
         "cmd": cmd,
     }
     if extra_fields:
-        for k in ("post_upscale_cmd", "stage2_tmp_path", "dual_pass_cmd", "dual_pass_latent_path"):
+        for k in (
+            "post_upscale_cmd",
+            "post_upscale_meta",
+            "pixel_upscale_meta",
+            "stage2_tmp_path",
+            "dual_pass_cmd",
+            "dual_pass_latent_path",
+        ):
             if k in extra_fields:
                 out[k] = extra_fields[k]
     out["cmd_display"] = cmd_display
@@ -2415,6 +2442,7 @@ def compile_video_plan(
         conflicts=conflicts,
         extra_fields={
             "post_upscale_cmd": post_upscale_cmd,
+            **({"post_upscale_meta": _build_pixel_upscale_meta(post_upscale_cmd, upscaler_family=upscaler_fam)} if post_upscale_cmd else {}),
             "stage2_tmp_path": stage2_tmp_path,
             "dual_pass_cmd": dual_pass_cmd_vid,
             "dual_pass_latent_path": dual_pass_latent_vid,
@@ -3479,6 +3507,7 @@ def compile_swap_plan(
         conflicts=conflicts,
         extra_fields={
             "post_upscale_cmd": post_upscale_cmd_sw,
+            **({"post_upscale_meta": _build_pixel_upscale_meta(post_upscale_cmd_sw, upscaler_family=upscaler_fam)} if post_upscale_cmd_sw else {}),
             "stage2_tmp_path": stage2_tmp_path_sw,
             "dual_pass_cmd": dual_pass_cmd_sw,
             "dual_pass_latent_path": dual_pass_latent_sw,
@@ -4087,6 +4116,9 @@ def compile_upscale_plan(
             "use_window": False,
         },
         conflicts=conflicts,
+        extra_fields={
+            "pixel_upscale_meta": _build_pixel_upscale_meta(cmd, upscaler_family=upscaler_fam),
+        },
     )
 
 

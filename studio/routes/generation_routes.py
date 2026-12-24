@@ -225,7 +225,13 @@ def api_get_auto_shutdown() -> dict[str, Any]:
 def api_set_auto_shutdown(req: AutoShutdownArmReq) -> dict[str, Any]:
     auto_sd = app_attr("AUTO_SHUTDOWN", AUTO_SHUTDOWN)
     snap = auto_sd.arm(enabled=req.enabled, delay_sec=req.delay_sec)
-    return {"ok": True, "auto_shutdown": snap}
+    op_ok = bool(snap.get("op_ok", not snap.get("cancel_failed")))
+    op_err = str(snap.get("op_error") or "")
+    return {
+        "ok": op_ok,
+        "error": "" if op_ok else (op_err or str(snap.get("command_error") or "")),
+        "auto_shutdown": snap,
+    }
 
 
 @router.post("/api/queue/auto-shutdown/cancel")
@@ -233,7 +239,13 @@ def api_cancel_auto_shutdown(req: AutoShutdownCancelReq | None = None) -> dict[s
     disable = True if req is None else bool(req.disable)
     auto_sd = app_attr("AUTO_SHUTDOWN", AUTO_SHUTDOWN)
     snap = auto_sd.cancel(disable=disable, reason="user")
-    return {"ok": True, "auto_shutdown": snap}
+    op_ok = bool(snap.get("op_ok", not snap.get("cancel_failed")))
+    op_err = str(snap.get("op_error") or "")
+    return {
+        "ok": op_ok,
+        "error": "" if op_ok else (op_err or str(snap.get("command_error") or "")),
+        "auto_shutdown": snap,
+    }
 
 
 @router.get("/api/history")

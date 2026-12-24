@@ -531,13 +531,14 @@ export function applyUploadedFile(target, d) {
     invokeAction('applyDetectedCutsFromVideo', d.path);
     return;
   } else if (target === 'upscaleInput') {
-    state.upscale.inputPath = d.path;
-    state.upscale.inputUrl = d.url;
-    state.upscale.inputThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360);
-    state.upscale.inputName = d.orig_name;
-    state.upscale.inputMediaType = d.media_type || (/\.(mp4|mov|mkv|webm|avi)$/i.test(d.orig_name || '') ? 'video' : 'image');
-    state.upscale.inputMeta = d.meta || null;
-    invokeAction('renderUpscaleDrops');
+    invokeAction('setUpscaleInput', {
+      path: d.path,
+      url: d.url,
+      thumbUrl: d.thumb_url || buildThumbUrl(d.url, '', 360),
+      name: d.orig_name,
+      mediaType: d.media_type || (/\.(mp4|mov|mkv|webm|avi)$/i.test(d.orig_name || '') ? 'video' : 'image'),
+      meta: d.meta || null,
+    });
   }
   invokeAction('updateCli');
 }

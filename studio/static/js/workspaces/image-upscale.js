@@ -300,13 +300,31 @@ export function renderUpscaleDrops() {
   updateStepSummaries();
 }
 
-export function clearUpscaleInput() {
-  state.upscale.inputPath = '';
-  state.upscale.inputUrl = '';
-  state.upscale.inputName = '';
-  state.upscale.inputMediaType = '';
-  state.upscale.inputMeta = null;
+export function setUpscaleInput({
+  path = '',
+  url = '',
+  thumbUrl = '',
+  name = '',
+  mediaType = '',
+  meta = null,
+} = {}) {
+  const cleanPath = String(path || '');
+  const cleanUrl = cleanPath ? String(url || '') : '';
+  const cleanName = cleanPath ? String(name || '') : '';
+  const resolvedMediaType = cleanPath
+    ? (String(mediaType || '') || (/\.(mp4|mov|mkv|webm|avi)$/i.test(cleanName || cleanPath) ? 'video' : 'image'))
+    : '';
+  state.upscale.inputPath = cleanPath;
+  state.upscale.inputUrl = cleanUrl;
+  state.upscale.inputThumbUrl = cleanUrl ? String(thumbUrl || buildThumbUrl(cleanUrl, '', 360) || '') : '';
+  state.upscale.inputName = cleanName;
+  state.upscale.inputMediaType = resolvedMediaType;
+  state.upscale.inputMeta = cleanPath ? (meta || null) : null;
   renderUpscaleDrops();
+}
+
+export function clearUpscaleInput() {
+  setUpscaleInput({});
   invokeAction('schedulePreview');
 }
 
@@ -553,6 +571,7 @@ registerActions({
   aiImagePrompt,
   fillImgTemplate,
   syncUpscaleField,
+  setUpscaleInput,
   renderUpscaleDrops,
   clearUpscaleInput,
   openImgMaskEditor,

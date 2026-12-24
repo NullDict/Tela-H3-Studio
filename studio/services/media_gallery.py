@@ -1065,7 +1065,9 @@ def _split_storyboard_video_by_shots(
             rel_posix = clip_path.resolve().relative_to(vid_root).as_posix()
         except (ValueError, OSError):
             rel_posix = clip_path.name
-        clip_url = outputs_url(clip_path, out_dir) or f"/outputs/videos/{rel_posix}"
+        clip_url = outputs_url(clip_path, out_dir) or (
+            "/outputs/videos/" + "/".join(quote(seg, safe="") for seg in rel_posix.split("/"))
+        )
         write_meta_fn(clip_path, {
             "kind": "video",
             "created_at": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -1341,7 +1343,7 @@ async def upload_media_file(file: UploadFile) -> dict[str, Any]:
     else:
         media_type = "image"
         meta = probe_fn(dst)
-    item_url = f"/outputs/uploads/{out_name}"
+    item_url = outputs_url(dst, Path(app_attr("OUTPUT_DIR", OUTPUT_DIR))) or f"/outputs/uploads/{quote(out_name, safe='')}"
     thumb_url = (
         _thumb_url_for_output(item_url, width=360, version=int(dst.stat().st_mtime))
         if media_type in ("image", "video")
@@ -1560,8 +1562,7 @@ def list_gallery_items(
                         if src_p.is_file() and src_p.suffix.lower() in _UPSCALE_SOURCE_EXTS:
                             out_resolved = out_dir.resolve()
                             if src_p.is_relative_to(out_resolved):
-                                src_rel = src_p.relative_to(out_resolved).as_posix()
-                                item_entry["source_url"] = f"/outputs/{src_rel}"
+                                item_entry["source_url"] = outputs_url(src_p, out_resolved)
                             else:
                                 item_entry["source_url"] = f"/api/upscale-source?rel={quote(rel_posix)}"
                             item_entry["source_name"] = src_p.name
@@ -1770,7 +1771,9 @@ def concat_storyboard_service(req: StoryboardConcatReq) -> dict[str, Any]:
     ts = datetime.datetime.now().strftime("%m%d_%H%M%S")
     out_path = resolve_out_path(vid_root, req.out_name, f"storyboard_concat_{ts}.mp4", ".mp4")
     out_rel = out_path.resolve().relative_to(vid_root.resolve()).as_posix()
-    out_url = outputs_url(out_path, out_dir) or f"/outputs/videos/{out_rel}"
+    out_url = outputs_url(out_path, out_dir) or (
+        "/outputs/videos/" + "/".join(quote(seg, safe="") for seg in out_rel.split("/"))
+    )
 
     safe_io_fn = app_attr("_safe_tela_io_dir", _safe_tela_io_dir)
     concat_list = safe_io_fn() / f"concat_{ts}_{uuid.uuid4().hex[:6]}.txt"

@@ -104,17 +104,38 @@ function _rfAlign32(val) {
   return Math.max(32, Math.round(Number(val || 32) / 32) * 32);
 }
 
-function _rfTargetDims() {
+export function getReframeTargetInfo() {
   const v = state.video;
+  const rm = v.reframeMode || 'classic';
+  const active = v.submode === 'inpaint' && (rm === 'outpaint' || rm === 'erase');
   const m = v.reframeFrame0Meta;
-  if (v.reframeMode === 'erase') {
-    if (m?.width && m?.height) return [_rfAlign32(m.width), _rfAlign32(m.height)];
-    return [736, 1312];
-  }
+  const hasSourceMeta = !!(m && m.width && m.height);
   const mp = VIDEO_SIZES[String(v.mp || '0.98')] ? String(v.mp || '0.98') : '0.98';
-  const sz = VIDEO_SIZES[mp][v.reframeTargetAspect || '16:9'] || '1312x736';
+  const alignedF = Number(m?.aligned_frames || 0);
+  const rawDur = Number(m?.duration || 0);
+  const fpsVal = Number(m?.fps || 24) || 24;
+  const durVal = alignedF > 0 ? (alignedF / fpsVal) : rawDur;
+  const durationText = durVal > 0 ? `${Math.round(durVal * 10) / 10}s` : '时长待确认';
+
+  if (rm === 'erase') {
+    if (hasSourceMeta) {
+      const w = _rfAlign32(m.width);
+      const h = _rfAlign32(m.height);
+      return { active, mode: rm, aspect: 'auto', mp, width: w, height: h, rawSize: `${w}x${h}`, sizeText: `${w}×${h}`, hasSourceMeta: true, durationText };
+    }
+    return { active, mode: rm, aspect: 'auto', mp, width: 736, height: 1312, rawSize: '', sizeText: '跟随原视频', hasSourceMeta: false, durationText };
+  }
+  const asp = String(v.reframeTargetAspect || '16:9');
+  const sz = VIDEO_SIZES[mp][asp] || '1312x736';
   const [w, h] = sz.split('x').map(Number);
-  return [w || 1312, h || 736];
+  const rw = w || 1312;
+  const rh = h || 736;
+  return { active, mode: rm, aspect: asp, mp, width: rw, height: rh, rawSize: `${rw}x${rh}`, sizeText: `${rw}×${rh}`, hasSourceMeta, durationText };
+}
+
+function _rfTargetDims() {
+  const info = getReframeTargetInfo();
+  return [info.width, info.height];
 }
 
 function _rfClearPreviews() {
@@ -217,6 +238,7 @@ export function applyReframePresetParams(params, slots) {
     state.video.reframeMode = rm;
     if (rm === 'outpaint' && params?.aspect && params.aspect !== 'auto' && params.aspect !== 'custom') {
       state.video.reframeTargetAspect = String(params.aspect);
+      state.video.aspect = state.video.reframeTargetAspect;
     }
     state.video.denoise = 1.0;
     state.video.diffDiffusion = 'off';
@@ -226,16 +248,83 @@ export function applyReframePresetParams(params, slots) {
     state.video.reframeAutoFirstFrame = true;
     _rfClearPreviews();
     renderReframePanel();
+    invokeAction('renderBeginnerPresetDocks');
     if (state.video.canvasPath && !state.video.reframeFrame0Url) onReframeCanvasChanged();
   } else if (sub === 'inpaint') {
     state.video.reframeMode = 'classic';
     renderReframePanel();
+    invokeAction('renderBeginnerPresetDocks');
   }
+}
+
+export function applyReframeReplayParams(p, restoreUrlFn = null, opts = {}) {
+  const v = state.video;
+  const rawRm = String(p?.reframe_mode || '').trim().toLowerCase();
+  const nextRm = (rawRm === 'outpaint' || rawRm === 'erase') ? rawRm : 'classic';
+  v.reframeMode = nextRm;
+  const rawAsp = String(p?.reframe_target_aspect || '').trim();
+  if (rawAsp) {
+    v.reframeTargetAspect = rawAsp;
+  } else if (nextRm === 'outpaint' && p?.aspect && p.aspect !== 'auto' && p.aspect !== 'custom') {
+    v.reframeTargetAspect = String(p.aspect);
+  } else {
+    v.reframeTargetAspect = '16:9';
+  }
+  if (nextRm === 'outpaint' && v.reframeTargetAspect && v.reframeTargetAspect !== 'custom') {
+    v.aspect = v.reframeTargetAspect;
+  }
+  v.reframeAnchorX = p?.reframe_anchor_x != null ? Math.max(0, Math.min(1, numOr(p.reframe_anchor_x, 0.5))) : 0.5;
+  v.reframeAnchorY = p?.reframe_anchor_y != null ? Math.max(0, Math.min(1, numOr(p.reframe_anchor_y, 0.5))) : 0.5;
+  v.reframeZoom = p?.reframe_zoom != null ? Math.max(0.4, Math.min(1.8, numOr(p.reframe_zoom, 1.0))) : 1.0;
+  v.reframeMaskBlendBand = p?.reframe_mask_blend_band != null ? Math.max(0, Math.min(64, Math.round(numOr(p.reframe_mask_blend_band, 24)))) : 24;
+  v.reframeRegions = Array.isArray(p?.reframe_regions)
+    ? p.reframe_regions.filter(Boolean).map(r => ({
+        ...r,
+        ...(Array.isArray(r.points) ? { points: r.points.map(pt => [pt[0], pt[1]]) } : {}),
+      }))
+    : [];
+  v.reframeAutoFirstFrame = p?.reframe_auto_first_frame !== undefined ? !!p.reframe_auto_first_frame : true;
+  const ffPath = nextRm !== 'classic' ? String(p?.reframe_first_frame_path || '') : '';
+  v.reframeFirstFramePath = ffPath;
+  v.reframeFirstFrameUrl = (ffPath && typeof restoreUrlFn === 'function') ? restoreUrlFn(ffPath) : '';
+  v.reframeSceneDesc = nextRm !== 'classic' ? String(p?.reframe_scene_desc || '') : '';
+  v.reframeTargetDesc = nextRm !== 'classic' ? String(p?.reframe_target_desc || '') : '';
+  v.reframeFirstFramePrompt = nextRm !== 'classic' ? String(p?.reframe_first_frame_prompt || '') : '';
+  const repPath = nextRm === 'erase' ? String(p?.reframe_replace_image || '') : '';
+  const repUrl = (repPath && typeof restoreUrlFn === 'function') ? restoreUrlFn(repPath) : '';
+  v.reframeRefImagePath = repPath;
+  v.reframeRefImageUrl = repUrl;
+  v.reframeRefImageThumbUrl = '';
+  v.reframeRefImageName = repPath ? repPath.split(/[\\/]/).pop() : '';
+  v.reframePrepPreview = null;
+  if (opts.canvasChanged) {
+    v.reframeFrame0Url = '';
+    v.reframeFrame0Meta = null;
+    _rfMem.frame0Img = null;
+    _rfMem.loadedUrl = '';
+  }
+  renderReframePanel();
+  if ((nextRm === 'outpaint' || nextRm === 'erase') && v.canvasPath && !v.reframeFrame0Url) {
+    onReframeCanvasChanged({ preserveState: true });
+  }
+  invokeAction('renderBeginnerPresetDocks');
 }
 
 export function setVideoReframeMode(nextMode, opts = {}) {
   const m = ['classic', 'outpaint', 'erase'].includes(nextMode) ? nextMode : 'classic';
   state.video.reframeMode = m;
+  if (state.video.activePreset && state.video.submode === 'inpaint') {
+    const ap = state.video.activePreset;
+    const rmVal = (m === 'outpaint' || m === 'erase') ? m : '';
+    state.video.activePreset = {
+      ...ap,
+      slots: {
+        ...(ap.slots || {}),
+        base: { ...(ap.slots?.base || {}), reframe_mode: rmVal },
+      },
+      params: { ...(ap.params || {}), reframe_mode: rmVal },
+    };
+  }
   _rfClearPreviews();
   state.video.reframeFirstFramePrompt = '';
   if (m === 'outpaint' || m === 'erase') {
@@ -247,13 +336,19 @@ export function setVideoReframeMode(nextMode, opts = {}) {
     if (state.video.canvasPath && !state.video.reframeFrame0Url) onReframeCanvasChanged();
   }
   renderReframePanel();
+  invokeAction('renderBeginnerPresetDocks');
   if (!opts.silent) invokeAction('schedulePreview', true);
 }
 
 export function setReframeAspect(asp) {
   state.video.reframeTargetAspect = String(asp || '16:9');
+  if (state.video.reframeTargetAspect !== 'custom') {
+    state.video.aspect = state.video.reframeTargetAspect;
+  }
   _rfClearPreviews();
   renderReframePanel();
+  invokeAction('renderBeginnerPresetDocks');
+  invokeAction('updateStepSummaries');
   invokeAction('schedulePreview', true);
 }
 
@@ -499,17 +594,20 @@ function _rfEnsureImageLoaded(url) {
   img.src = url;
 }
 
-export async function onReframeCanvasChanged() {
+export async function onReframeCanvasChanged(opts = {}) {
   const cp = state.video.canvasPath || '';
-  state.video.reframeRegions = [];
-  _rfClearPreviews();
-  state.video.reframeFirstFramePrompt = '';
+  if (!opts?.preserveState) {
+    state.video.reframeRegions = [];
+    _rfClearPreviews();
+    state.video.reframeFirstFramePrompt = '';
+  }
   if (!cp) {
     state.video.reframeFrame0Url = '';
     state.video.reframeFrame0Meta = null;
     _rfMem.frame0Img = null;
     _rfMem.loadedUrl = '';
     renderReframePanel();
+    invokeAction('renderBeginnerPresetDocks');
     return;
   }
   if (_rfMem.loadingFrame0For === cp) return;
@@ -524,6 +622,7 @@ export async function onReframeCanvasChanged() {
     state.video.reframeFrame0Meta = res;
     _rfEnsureImageLoaded(state.video.reframeFrame0Url);
     renderReframePanel();
+    invokeAction('renderBeginnerPresetDocks');
   } catch (err) {
     toast('提取首帧预览失败：' + (err?.message || err));
   } finally {
@@ -1157,4 +1256,6 @@ registerActions({
   runReframePreparePreview,
   runReframeFirstFramePreview,
   applyReframePresetParams,
+  applyReframeReplayParams,
+  getReframeTargetInfo,
 });

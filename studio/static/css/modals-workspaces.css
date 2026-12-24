@@ -348,6 +348,8 @@ html[data-theme="dark"] .xray-slider-row input[type="range"]::-webkit-slider-thu
 .td-meta-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 11.5px; color: var(--ink-2); }
 .td-prompt { font-size: 12px; color: var(--ink-2); background: #F8FAFC; border-radius: 7px; padding: 6px 8px; word-break: break-word; }
 .td-err { font-size: 12px; color: var(--red); background: var(--red-s); border: 1px solid var(--red-l); border-radius: 7px; padding: 6px 8px; word-break: break-word; }
+.td-warn { font-size: 12px; color: var(--amber); background: var(--amber-s); border: 1px solid var(--amber-l); border-radius: 7px; padding: 6px 8px; word-break: break-word; display: flex; flex-direction: column; gap: 5px; }
+.td-s1-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; color: var(--ink-2); }
 .td-ops { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
 .td-pill {
   display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 99px;
@@ -358,6 +360,7 @@ html[data-theme="dark"] .xray-slider-row input[type="range"]::-webkit-slider-thu
 .td-pill.canceled { background: #F1F5F9; color: var(--ink-3); }
 .td-pill.running { background: var(--blue-s); color: var(--blue); }
 .td-pill.queued { background: var(--amber-s); color: var(--amber); }
+.td-pill.warn { background: var(--amber-s); color: var(--amber); }
 .td-pill.mcp { background: #EDE9FE; color: #6D28D9; }
 .td-kv { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 6px; }
 .td-kv td { border: 1px solid var(--line); padding: 4px 7px; vertical-align: top; word-break: break-all; }
@@ -438,6 +441,8 @@ html[data-theme="dark"] .td-card.active-run { background: rgba(59, 130, 246, 0.1
 html[data-theme="dark"] .td-prompt,
 html[data-theme="dark"] .td-kv td:first-child { background: var(--soft); color: var(--ink-2); }
 html[data-theme="dark"] .td-pill.canceled { background: #1E293B; color: var(--ink-3); }
+html[data-theme="dark"] .td-pill.warn { background: rgba(245, 158, 11, 0.22); color: #FCD34D; }
+html[data-theme="dark"] .td-warn { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.34); color: #FCD34D; }
 html[data-theme="dark"] .td-pill.mcp { background: rgba(139, 92, 246, 0.22); color: #C4B5FD; }
 html[data-theme="dark"] .upd-card.ok { background: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.34); }
 html[data-theme="dark"] .upd-card.info { background: rgba(59, 130, 246, 0.12); border-color: rgba(59, 130, 246, 0.34); }

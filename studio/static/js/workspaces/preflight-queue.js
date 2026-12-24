@@ -51,7 +51,7 @@ function _pqSetVal(id, v) {
 export async function loadStatus() {
   try {
     appStatus = await callApiJson('/api/status');
-    document.getElementById('verTag').textContent = 'v' + (appStatus.version || '0.5.8');
+    document.getElementById('verTag').textContent = 'v' + (appStatus.version || '0.5.9');
     const wasBooted = !!window._booted;
     const savedUiMode = appStatus.config?.user_ui_mode;
     if (savedUiMode && !wasBooted) mode = savedUiMode === 'pro' ? 'pro' : 'beginner';
@@ -590,7 +590,6 @@ function _pqOverlayBeginnerPreset(kind, body) {
     if (p.latent_upscaler_denoise != null) out.latent_upscaler_denoise = Number(p.latent_upscaler_denoise);
     if (p.mp && !out.mp) out.mp = String(p.mp);
     if (kind === 'video' && p.dwd_adapter != null) out.dwd_adapter = p.dwd_adapter;
-  if (kind === 'video' && p.reframe_mode != null) out.reframe_mode = p.reframe_mode;
     if (kind === 'swap' && p.swap_engine) out.swap_engine = p.swap_engine;
     if (kind === 'swap' && p.pins != null && !state.swap.pins) out.pins = String(p.pins);
     if (kind === 'swap' && p.keyframe_until != null) out.keyframe_until = Number(p.keyframe_until);
@@ -613,19 +612,8 @@ function _pqOverlayBeginnerPreset(kind, body) {
       || (wantRole === 'fl2va' && ckLow.includes('ref2va') && !ckLow.includes('fl2va'))) out.checkpoint = 'auto';
   }
   if (p.lora != null) out.lora = _pqResolvePresetLora(p.lora, wantRole);
-  if (kind === 'video' || kind === 'swap') {
-    const dpEn = !!(p.dual_pass_enabled || sl?.dual_pass?.enabled);
-    out.dual_pass_enabled = dpEn;
-    if (dpEn) {
-      out.dual_pass_split_step = Math.round(Number(p.dual_pass_split_step ?? sl?.dual_pass?.split_step ?? 0) || 0);
-      out.dual_pass_sampler = String(p.dual_pass_sampler || sl?.dual_pass?.pass2_sampler || 'euler');
-      out.dual_pass_spark_mode = String(p.dual_pass_spark_mode || sl?.dual_pass?.pass2_spark_mode || 'off');
-      const rawDpLora = String(p.dual_pass_lora ?? sl?.dual_pass?.pass2_lora ?? 'none');
-      out.dual_pass_lora = _pqResolvePresetLora(rawDpLora, wantRole);
-      out.dual_pass_lora_strength = Number(p.dual_pass_lora_strength ?? sl?.dual_pass?.pass2_lora_strength ?? 1.0);
-      const rawDpEx = Array.isArray(p.dual_pass_extra_loras) ? p.dual_pass_extra_loras : (Array.isArray(sl?.dual_pass?.pass2_extra_loras) ? sl.dual_pass.pass2_extra_loras : []);
-      out.dual_pass_extra_loras = rawDpEx.filter(x => x && x.file).map(x => ({ ...x }));
-    }
+  if ((kind === 'video' || kind === 'swap') && out.dual_pass_enabled && out.dual_pass_lora) {
+    out.dual_pass_lora = _pqResolvePresetLora(String(out.dual_pass_lora), wantRole);
   }
   return out;
 }
@@ -1031,7 +1019,36 @@ export function openModelReadinessDetails() {
   if (fold) fold.open = true;
 }
 
+let _pqWorkspaceEpoch = 0;
+let _pqPendingConfirm = null;
+
+export function invalidatePendingPreflight() {
+  _pqWorkspaceEpoch += 1;
+  _pqPendingConfirm = null;
+}
+
+function _pqFreezeSubmission(queueMode = false) {
+  const frozenTask = task;
+  const frozenMode = mode;
+  const frozenEntry = FRONTEND_TASK_REGISTRY[frozenTask] || FRONTEND_TASK_REGISTRY.image;
+  const validationErr = frozenEntry.validateSubmit ? frozenEntry.validateSubmit() : '';
+  const previewParams = frozenEntry.buildPayload(false);
+  const submitParams = frozenEntry.buildPayload(true);
+  return {
+    task: frozenTask,
+    mode: frozenMode,
+    entry: frozenEntry,
+    validationErr,
+    previewParams,
+    submitParams,
+    submitBodyStr: JSON.stringify(submitParams),
+    queueMode: !!queueMode,
+    epoch: _pqWorkspaceEpoch,
+  };
+}
+
 export function schedulePreview(immediate = false) {
+  invalidatePendingPreflight();
   updateStepSummaries();
   if (_workspacePrefsReady) saveWorkspacePrefs();
   if (appStatus) {
@@ -1345,7 +1362,7 @@ export async function runLivePreview() {
   }
 }
 
-export function openPreflightModal(plan) {
+export function openPreflightModal(plan, targetTask = task) {
   preflightPlan = plan;
   const eff = plan.effective || {};
   const vp = plan.vram_plan || {};
@@ -1361,7 +1378,7 @@ export function openPreflightModal(plan) {
     : (plan.has_warnings ? '未发现阻断性错误，但检测到性能/显存风险提示，建议一键优化或确认后继续。' : '所有 L0–L6 优先级规则与显存安全线已全部通过！');
 
   // Standalone upscale renders only clean upscaler chips
-  const chips = task === 'upscale'
+  const chips = targetTask === 'upscale'
     ? [
         ...(eff.gpu_count > 1 || eff.gpu_device > 0 ? [`GPU #${eff.gpu_device}`] : []),
         `独立超分: ${eff.upscaler || 'relayvsr'}`,
@@ -1415,12 +1432,18 @@ export function openPreflightModal(plan) {
 }
 
 export async function preflightRecheck() {
+  const frozen = _pqFreezeSubmission(pendingQueueMode);
   const pre = await callApiJson('/api/preview-cmd', {
     method: 'POST',
-    body: JSON.stringify({ task, mode, fresh: true, params: buildTaskPayload(false) })
+    body: JSON.stringify({ task: frozen.task, mode: frozen.mode, fresh: true, params: frozen.previewParams })
   });
+  if (task !== frozen.task || mode !== frozen.mode || _pqWorkspaceEpoch !== frozen.epoch) {
+    toast('工作区或参数已变更，已取消旧的预检结果');
+    return;
+  }
   renderConflictsAndVram(pre);
-  openPreflightModal(pre);
+  _pqPendingConfirm = { ...frozen, plan: pre };
+  openPreflightModal(pre, frozen.task);
 }
 
 export async function preflightFixOne(idx) {
@@ -1444,40 +1467,68 @@ export async function preflightFixAll() {
 
 export function confirmPreflightRun() {
   closeModal('preflightModal');
-  submitGeneration(true, pendingQueueMode);
+  const token = _pqPendingConfirm;
+  _pqPendingConfirm = null;
+  if (!token) {
+    submitGeneration(false, pendingQueueMode);
+    return;
+  }
+  const curBodyStr = JSON.stringify(token.entry.buildPayload(true));
+  if (
+    task !== token.task
+    || mode !== token.mode
+    || _pqWorkspaceEpoch !== token.epoch
+    || curBodyStr !== token.submitBodyStr
+  ) {
+    toast('工作区或参数已变更，正在重新检查后提交');
+    submitGeneration(false, pendingQueueMode);
+    return;
+  }
+  submitGeneration(true, token.queueMode, token);
 }
 
-export async function submitGeneration(skipWarningConfirm = false, queueMode = false) {
+export async function submitGeneration(skipWarningConfirm = false, queueMode = false, confirmedToken = null) {
   if (_submittingGen) return;
   if (!modelReadiness?.ready) return toast(modelReadiness?.reasons?.[0] || '正在检查当前模式的模型');
   _submittingGen = true;
-  pendingQueueMode = !!queueMode;
+  pendingQueueMode = !!(confirmedToken ? confirmedToken.queueMode : queueMode);
   try {
-    const entry = FRONTEND_TASK_REGISTRY[task] || FRONTEND_TASK_REGISTRY.image;
-    const validationErr = entry.validateSubmit ? entry.validateSubmit() : '';
-    if (validationErr) {
-      if (mode === 'pro') expandStep(entry.defaultStep);
-      return toast(validationErr);
+    const frozen = confirmedToken || _pqFreezeSubmission(queueMode);
+    if (frozen.validationErr) {
+      if (frozen.mode === 'pro') expandStep(frozen.entry.defaultStep);
+      return toast(frozen.validationErr);
+    }
+    if (task !== frozen.task || mode !== frozen.mode || _pqWorkspaceEpoch !== frozen.epoch) {
+      return toast('工作区或参数已变更，已取消旧的提交');
     }
 
     // Mandatory fresh pre-flight parameter & real-time VRAM check before every launch
     const pre = await callApiJson('/api/preview-cmd', {
       method: 'POST',
-      body: JSON.stringify({ task, mode, fresh: true, params: buildTaskPayload(false) })
+      body: JSON.stringify({ task: frozen.task, mode: frozen.mode, fresh: true, params: frozen.previewParams })
     });
+    if (task !== frozen.task || mode !== frozen.mode || _pqWorkspaceEpoch !== frozen.epoch) {
+      toast('工作区或参数已变更，已取消旧的提交预检');
+      return;
+    }
     renderConflictsAndVram(pre);
     if (pre.has_errors || (pre.has_warnings && !skipWarningConfirm)) {
-      openPreflightModal(pre);
+      _pqPendingConfirm = { ...frozen, plan: pre };
+      openPreflightModal(pre, frozen.task);
       return;
     }
 
     const wasBusy = !!(queueSnap?.active || appStatus?.task?.running || (!queueSnap?.paused && (queueSnap?.pending_count || 0) > 0));
-    const res = await callApiJson(entry.endpoint, { method: 'POST', body: JSON.stringify(buildTaskPayload(true)) });
+    const res = await callApiJson(frozen.entry.endpoint, { method: 'POST', body: frozen.submitBodyStr });
     if (res?.queue) applyQueueSnapshot(res.queue);
+    if (res?.auto_shutdown) applyAutoShutdownSnapshot(res.auto_shutdown);
+    if (res?.auto_shutdown?.cancel_failed || res?.auto_shutdown_warning) {
+      toast(`⚠️ ${res.auto_shutdown_warning || `新任务已入队，但撤销系统定时关机失败：${res.auto_shutdown?.command_error || '请立即重试取消'}`}`);
+    }
     loadPromptBank();
     if (!sseSource) callStartTaskWatch(wasBusy);
     const added = Number(res?.queued || 1);
-    if (added > 1 || queueMode || wasBusy) {
+    if (added > 1 || frozen.queueMode || wasBusy) {
       toast(`已加入批量队列（新增 ${added} 项，队列共 ${res?.queue?.total_queued || added} 项）`);
     }
   } catch (err) {
@@ -1494,6 +1545,7 @@ registerActions({
   saveParsedComfyRecipe, buildTaskPayload, renderModelReadiness, openModelReadinessDetails,
   schedulePreview, updateCli, applyFixPatch, renderConflictsAndVram, runLivePreview,
   openPreflightModal, preflightRecheck, preflightFixOne, preflightFixAll, confirmPreflightRun,
+  invalidatePendingPreflight,
   submitGeneration,
   buildSwapPayload, buildVideoPayload,
 });

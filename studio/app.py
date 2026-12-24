@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Tela Studio v0.5.8 — Visual Workbench & Production Backend for sfumato-ai/tela."""
+"""Tela Studio v0.5.9 — Visual Workbench & Production Backend for sfumato-ai/tela."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 import requests
 
-STUDIO_VERSION = "0.5.8"
+STUDIO_VERSION = "0.5.9"
 RECOMMENDED_TELA_VERSION = "0.5.1"
 BEST_TELA_VERSION = "0.5.26"
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
@@ -89,7 +89,7 @@ from studio.routes import *  # noqa: F403
 DEFAULT_CONTEXT.ensure_runtime_dirs()
 _startup_cfg = load_config()
 if _startup_cfg.get("tela_bin_dir"):
-    apply_tela_bin_dir(_startup_cfg.get("tela_bin_dir", ""))
+    _core_context.apply_tela_bin_dir(_startup_cfg.get("tela_bin_dir", ""))
 
 # ==============================================================================
 # Global Task Runner, Queue Controller, MCP Server & FastAPI App Factory

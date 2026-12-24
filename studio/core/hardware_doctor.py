@@ -79,17 +79,62 @@ def refresh_windows_path() -> None:
         pass
 
 
-def set_persistent_env_models(models_dir: str) -> None:
+def set_persistent_env_models(models_dir: str, *, _status: dict[str, bool] | None = None) -> None:
     os_mod = app_attr("os", os)
+    had_prev = "TELA_MODELS" in os_mod.environ
+    prev_val = os_mod.environ.get("TELA_MODELS")
     os_mod.environ["TELA_MODELS"] = models_dir
-    if os_mod.name == "nt":
-        try:
+    if _status is not None:
+        _status["process_written"] = True
+    try:
+        if os_mod.name == "nt":
             import winreg  # type: ignore
 
             with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Environment") as key:
                 winreg.SetValueEx(key, "TELA_MODELS", 0, winreg.REG_SZ, models_dir)
-        except Exception:
-            pass
+                if _status is not None:
+                    _status["registry_written"] = True
+    except BaseException:
+        if _status is None:
+            try:
+                if had_prev and prev_val is not None:
+                    os_mod.environ["TELA_MODELS"] = prev_val
+                else:
+                    os_mod.environ.pop("TELA_MODELS", None)
+            except Exception:
+                pass
+        raise
+
+
+def restore_persistent_env_models(
+    prev_val: str | None,
+    existed: bool,
+    *,
+    touch_process: bool = True,
+    touch_registry: bool = False,
+    reg_prev_val: str | None = None,
+    reg_existed: bool | None = None,
+) -> None:
+    """Restores process `TELA_MODELS` and/or Windows HKCU registry entry independently during rollback."""
+    os_mod = app_attr("os", os)
+    if touch_process:
+        if existed and prev_val is not None:
+            os_mod.environ["TELA_MODELS"] = prev_val
+        else:
+            os_mod.environ.pop("TELA_MODELS", None)
+    if touch_registry and os_mod.name == "nt":
+        import winreg  # type: ignore
+
+        r_existed = existed if reg_existed is None else bool(reg_existed)
+        r_val = prev_val if reg_existed is None else reg_prev_val
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Environment") as key:
+            if r_existed and r_val is not None:
+                winreg.SetValueEx(key, "TELA_MODELS", 0, winreg.REG_SZ, r_val)
+            else:
+                try:
+                    winreg.DeleteValue(key, "TELA_MODELS")
+                except FileNotFoundError:
+                    pass
 
 
 def _normalize_win_path_entry(raw: str) -> str:

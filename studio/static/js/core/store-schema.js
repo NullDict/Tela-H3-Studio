@@ -148,7 +148,7 @@ export const state = {
     outName: '', batchCount: 1, batchSeedMode: 'random'
   },
   upscale: {
-    inputPath: '', inputUrl: '', inputName: '', inputMediaType: '', inputMeta: null,
+    inputPath: '', inputUrl: '', inputThumbUrl: '', inputName: '', inputMediaType: '', inputMeta: null,
     upscaler: 'relayvsr', scale: 2, quant: 'int8',
     detail: 1.0, interval: 15, colorFix: 'lab', batchSize: 0, overlap: 2, tile: 0, tileOverlap: 64, noise: 1.0,
     relayvsrChunkMode: 'auto', relayvsrChunkSec: 30, relayvsrChunkOverlap: 0,

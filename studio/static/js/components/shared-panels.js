@@ -1106,6 +1106,7 @@ if (typeof document !== 'undefined' && typeof document.addEventListener === 'fun
 }
 
 export function setMode(m, persist = false) {
+  invokeAction('invalidatePendingPreflight');
   invokeAction('closePresetWorkshop', { skipRestoreView: true });
   mode = m;
   document.getElementById('btn-beg').classList.toggle('active', m === 'beginner');
@@ -1139,6 +1140,7 @@ export function getSwapCtaLabel() {
 }
 
 export function setTask(t) {
+  invokeAction('invalidatePendingPreflight');
   const pwEl = document.getElementById('presetWorkshopView');
   if (pwEl && !pwEl.classList.contains('hidden')) {
     invokeAction('closePresetWorkshop');

@@ -7,16 +7,40 @@ import { esc, toast, registerActions, buildThumbUrl } from '../core/binding-acti
 import {
   callApiJson,
   callStartTaskWatch,
+  fetchWithAbort,
   renderAutoShutdownUi,
   applyAutoShutdownSnapshot,
 } from '../core/api-stream.js';
 import { setTask } from '../components/shared-panels.js';
-import { renderUpscaleDrops } from './image-upscale.js';
+import { renderUpscaleDrops, setUpscaleInput } from './image-upscale.js';
 import { _shotBaseName } from './video-storyboard.js';
 import {
   applyMetaParamsToWorkspace,
   syncGalleryForCompletedTask,
 } from '../components/stage-gallery.js';
+
+let _tdHistoryReqSeq = 0;
+let _tdHistoryLoading = false;
+let _tdHistoryError = '';
+let _tdLastHistSaveErr = '';
+
+function _tdSafeMediaUrl(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  if (!s.startsWith('/outputs/')) return s;
+  if (!/[#\s]/.test(s)) return s;
+  const rel = s.slice('/outputs/'.length);
+  return '/outputs/' + rel.split('/').map(seg => {
+    try { return encodeURIComponent(decodeURIComponent(seg)); }
+    catch { return encodeURIComponent(seg); }
+  }).join('/');
+}
+
+function _tdSetHistoryBatchDisabled(disabled) {
+  const selAll = document.getElementById('thSelAll');
+  if (selAll) selAll.disabled = !!disabled;
+  const delBtn = document.getElementById('btnHistDelSel');
+  if (delBtn) delBtn.disabled = !!disabled;
+}
 
 function _tdGetI18n() {
   return typeof I18n !== 'undefined' ? I18n : globalThis.I18n;
@@ -48,6 +72,14 @@ export function applyQueueSnapshot(snap) {
   if (!snap || typeof snap !== 'object') return;
   queueSnap = snap;
   if (snap.auto_shutdown) applyAutoShutdownSnapshot(snap.auto_shutdown);
+  if (snap.history_save_error) {
+    if (snap.history_save_error !== _tdLastHistSaveErr) {
+      _tdLastHistSaveErr = String(snap.history_save_error);
+      toast(`⚠️ ${_tdLastHistSaveErr}`);
+    }
+  } else {
+    _tdLastHistSaveErr = '';
+  }
   syncGalleryForCompletedTask(snap);
   const totalQ = Number(snap.total_queued || 0);
   const histCnt = Number(snap.history_count || 0);
@@ -213,12 +245,21 @@ export function debouncedLoadHistory() {
 }
 
 export async function loadHistoryList() {
+  clearTimeout(historySearchTimer);
+  const seq = ++_tdHistoryReqSeq;
+  _tdHistoryLoading = true;
+  _tdHistoryError = '';
+  historySelected.clear();
+  _tdSetHistoryBatchDisabled(true);
   try {
     const kind = document.getElementById('thKindFilter')?.value || '';
     const status = document.getElementById('thStatusFilter')?.value || '';
     const search = (document.getElementById('thSearchInput')?.value || '').trim();
     const qs = new URLSearchParams({ kind, status, search, limit: '200' }).toString();
-    const data = await callApiJson('/api/history?' + qs);
+    const data = await fetchWithAbort('history-list', '/api/history?' + qs);
+    if (seq !== _tdHistoryReqSeq) return;
+    _tdHistoryLoading = false;
+    _tdHistoryError = '';
     historyItems = data.items || [];
     const hCntEl = document.getElementById('tdCntHistory');
     if (hCntEl) {
@@ -228,8 +269,17 @@ export async function loadHistoryList() {
     }
     const validIds = new Set(historyItems.map(x => x.id));
     historySelected = new Set([...historySelected].filter(id => validIds.has(id)));
+    _tdSetHistoryBatchDisabled(historyItems.length === 0);
     renderHistoryPane();
-  } catch {}
+  } catch (err) {
+    if (err?.name === 'AbortError' || seq !== _tdHistoryReqSeq) return;
+    _tdHistoryLoading = false;
+    _tdHistoryError = err?.message || '加载历史记录失败';
+    historyItems = [];
+    historySelected.clear();
+    _tdSetHistoryBatchDisabled(true);
+    renderHistoryPane();
+  }
 }
 
 export function toggleHistorySelectAll(checked) {
@@ -269,6 +319,10 @@ export function renderHistoryPane() {
   if (!listEl) return;
   const selAll = document.getElementById('thSelAll');
   if (selAll) selAll.checked = historyItems.length > 0 && historyItems.every(it => historySelected.has(it.id));
+  if (_tdHistoryError) {
+    listEl.innerHTML = `<div class="empty-stage" style="padding:28px 16px;"><div style="font-weight:700;color:var(--red,#dc2626);">历史记录加载失败</div><div class="sub">${esc(_tdHistoryError)}</div><button type="button" class="btn btn-sm" style="margin-top:10px;" onclick="loadHistoryList()">重试加载</button></div>`;
+    return;
+  }
   if (!historyItems.length) {
     listEl.innerHTML = '<div class="empty-stage" style="padding:28px 16px;"><div style="font-weight:700;color:var(--ink-2);">暂无历史任务记录</div><div class="sub">完成的生图、生视频与换人任务会自动持久化到这里，支持回看与重跑。</div></div>';
     return;
@@ -278,10 +332,30 @@ export function renderHistoryPane() {
     const checked = historySelected.has(it.id) ? 'checked' : '';
     const srcTag = it.source === 'mcp' ? '<span class="td-pill mcp" data-i18n-skip>LAN MCP</span>' : '';
     const outPath = it.output_path || it.result?.path || '';
-    const isImgOut = /\.(png|jpe?g|webp)$/i.test(it.output_rel || it.output_name || it.result_url || '');
+    const safeResultUrl = _tdSafeMediaUrl(it.result_url || '');
+    const verifyWarn = String(it.stage2_verify_warning || it.result?.stage2_verify_warning || '').trim();
+    const verifyStatus = String(it.stage2_verify_status || it.result?.stage2_verify_status || '').trim();
+    const isUnverified = st === 'done' && (verifyStatus === 'unverified' || !!verifyWarn);
+    const ps1Path = String(it.preserved_stage1_path || it.result?.preserved_stage1?.path || '').trim();
+    const ps1Url = _tdSafeMediaUrl(it.preserved_stage1_url || it.result?.preserved_stage1?.url || '');
+    const ps1Name = String(it.preserved_stage1_name || it.result?.preserved_stage1?.name || (ps1Path ? _shotBaseName(ps1Path) : '')).trim();
+    const ps1RowHtml = (ps1Url || ps1Path || ps1Name)
+      ? `<div class="td-s1-row"><span class="mono" data-i18n-skip>${esc(ps1Name || ps1Url)}</span>${ps1Url ? `<a class="btn btn-sm" href="${esc(ps1Url)}" target="_blank" rel="noopener">查看阶段 1 原片</a>` : ''}${ps1Path ? `<button type="button" class="btn btn-sm" onclick="handoffPreservedStage1ToUpscale('${esc(it.id)}')">阶段 1 原片送超分</button>` : ''}</div>`
+      : '';
+    const badgeHtml = isUnverified
+      ? '<span class="td-pill warn">已完成（未校验）</span>'
+      : `<span class="td-pill ${esc(st)}">${_statusBadgeLabel(st)}</span>`;
+    const warnHtml = isUnverified
+      ? `<div class="td-warn"><div>⚠ 阶段 2 成片已完成但未通过自动完整性校验${verifyWarn ? `（<span data-i18n-skip>${esc(verifyWarn)}</span>）` : ''}，已保留阶段 1 原片供核查。</div>${ps1RowHtml}</div>`
+      : (st === 'failed' && ps1RowHtml
+        ? `<div class="td-warn"><div>已保留阶段 1 原片，可直接查看或送入高清超分重试：</div>${ps1RowHtml}</div>`
+        : (st === 'canceled' && ps1RowHtml
+          ? `<div class="td-warn"><div>任务已取消，已保留阶段 1 原片，可直接查看或送入高清超分重试：</div>${ps1RowHtml}</div>`
+          : ''));
+    const isImgOut = /\.(png|jpe?g|webp)$/i.test(it.output_rel || it.output_name || safeResultUrl || '');
     const canLastFrame = st === 'done' && ['video', 'swap', 'upscale'].includes(it.kind) && !isImgOut && (it.output_rel || it.output_name);
-    const thumbHtml = (st === 'done' && it.result_url)
-      ? `<a href="${esc(it.result_url)}" target="_blank" rel="noopener"><img class="td-thumb" loading="lazy" src="${esc(it.thumb_url || buildThumbUrl(it.result_url, '', 360))}" data-fallback-src="${esc(it.result_url)}" onerror="onThumbImgError(this)" /></a>`
+    const thumbHtml = (st === 'done' && safeResultUrl)
+      ? `<a href="${esc(safeResultUrl)}" target="_blank" rel="noopener"><img class="td-thumb" loading="lazy" src="${esc(it.thumb_url || buildThumbUrl(safeResultUrl, '', 360))}" data-fallback-src="${esc(safeResultUrl)}" onerror="onThumbImgError(this)" /></a>`
       : '';
     const timeTxt = (it.finished_at || it.created_at || '').replace('T', ' ').slice(5, 16);
     const seedTxt = it.seed >= 0 ? `seed=${it.seed}` : '随机种子';
@@ -291,7 +365,7 @@ export function renderHistoryPane() {
           <input type="checkbox" ${checked} style="margin-top:3px;width:auto;" onchange="toggleHistorySelectOne('${esc(it.id)}', this.checked)" />
           <div style="display:flex;flex-direction:column;gap:4px;min-width:0;flex:1;">
             <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
-              <span class="td-pill ${esc(st)}">${_statusBadgeLabel(st)}</span>
+              ${badgeHtml}
               <span class="td-pill canceled">${_kindBadgeLabel(it.kind)}</span>
               ${srcTag}
               <span class="td-card-title" data-i18n-skip>${esc(it.title)}</span>
@@ -307,13 +381,14 @@ export function renderHistoryPane() {
         ${thumbHtml}
       </div>
       ${it.prompt ? `<div class="td-prompt" data-i18n-skip>${esc(it.prompt.slice(0, 180))}</div>` : ''}
+      ${warnHtml}
       ${it.error ? `<div class="td-err" data-i18n-skip>${esc(it.error)}</div>` : ''}
       <div class="td-ops">
         <button type="button" class="btn btn-sm btn-blue" onclick="rerunHistoryTask('${esc(it.id)}')">直接重跑</button>
         <button type="button" class="btn btn-sm" onclick="prefillFromHistory('${esc(it.id)}')">回填修改</button>
         ${canLastFrame ? `<button type="button" class="btn btn-sm" data-kind="${esc(it.kind)}" data-rel="${esc(it.output_rel || it.output_name)}" onclick="extractLastFrameToVideo(this.dataset.kind, this.dataset.rel)">尾帧续拍</button>` : ''}
         ${(st === 'done' && outPath) ? `<button type="button" class="btn btn-sm" onclick="handoffHistoryToUpscale('${esc(it.id)}')">2× 超分</button>` : ''}
-        ${(st === 'done' && (it.result_url || it.output_rel)) ? `<button type="button" class="btn btn-sm" data-kind="${esc(it.kind || '')}" data-rel="${esc(it.output_rel || it.output_name || '')}" data-url="${esc(it.result_url || '')}" data-name="${esc(it.output_name || '')}" onclick="saveAsMediaItem({kind:this.dataset.kind,rel:this.dataset.rel,url:this.dataset.url,name:this.dataset.name})">另存为</button>` : ''}
+        ${(st === 'done' && (safeResultUrl || it.output_rel)) ? `<button type="button" class="btn btn-sm" data-kind="${esc(it.kind || '')}" data-rel="${esc(it.output_rel || it.output_name || '')}" data-url="${esc(safeResultUrl)}" data-name="${esc(it.output_name || '')}" onclick="saveAsMediaItem({kind:this.dataset.kind,rel:this.dataset.rel,url:this.dataset.url,name:this.dataset.name})">另存为</button>` : ''}
         <button type="button" class="btn btn-sm" onclick="deleteHistoryTask('${esc(it.id)}')">删除</button>
       </div>
       ${_historyParamsTableHtml(it.params)}
@@ -335,15 +410,38 @@ export function handoffHistoryToUpscale(id) {
   const it = historyItems.find(x => x.id === id);
   const outPath = it?.output_path || it?.result?.path || '';
   if (!it || !outPath) return toast('未找到该历史成片路径');
-  state.upscale.inputPath = outPath;
-  state.upscale.inputUrl = it.result_url || '';
-  state.upscale.inputName = it.output_name || _shotBaseName(outPath);
-  state.upscale.inputMediaType = /\.(png|jpe?g|webp)$/i.test(state.upscale.inputName) ? 'image' : 'video';
-  state.upscale.inputMeta = null;
-  renderUpscaleDrops();
+  const outName = it.output_name || _shotBaseName(outPath);
+  const safeUrl = _tdSafeMediaUrl(it.result_url || '');
+  setUpscaleInput({
+    path: outPath,
+    url: safeUrl,
+    thumbUrl: it.thumb_url || '',
+    name: outName,
+    mediaType: /\.(png|jpe?g|webp)$/i.test(outName) ? 'image' : 'video',
+    meta: null,
+  });
   setTask('upscale');
   closeTaskDrawer();
   toast('已载入至「高清超分」');
+}
+
+export function handoffPreservedStage1ToUpscale(id) {
+  const it = historyItems.find(x => x.id === id);
+  const ps1Path = String(it?.preserved_stage1_path || it?.result?.preserved_stage1?.path || '').trim();
+  if (!it || !ps1Path) return toast('未找到该历史任务的阶段 1 原片路径');
+  const ps1Name = String(it.preserved_stage1_name || it?.result?.preserved_stage1?.name || _shotBaseName(ps1Path)).trim();
+  const safeUrl = _tdSafeMediaUrl(it.preserved_stage1_url || it?.result?.preserved_stage1?.url || '');
+  setUpscaleInput({
+    path: ps1Path,
+    url: safeUrl,
+    thumbUrl: '',
+    name: ps1Name,
+    mediaType: /\.(png|jpe?g|webp)$/i.test(ps1Name) ? 'image' : 'video',
+    meta: null,
+  });
+  setTask('upscale');
+  closeTaskDrawer();
+  toast('已将保留的阶段 1 原片载入至「高清超分」');
 }
 
 export function prefillFromHistory(id) {
@@ -364,6 +462,7 @@ export async function deleteHistoryTask(id) {
 }
 
 export async function deleteSelectedHistory() {
+  if (_tdHistoryLoading || _tdHistoryError) return toast('历史记录正在加载或加载失败，暂不可批量操作');
   const ids = [...historySelected];
   if (!ids.length) return toast('请先勾选要删除的历史记录');
   if (!confirm(_tdGetI18n().text(`确定删除所选 ${ids.length} 条历史记录？`))) return;
@@ -376,6 +475,7 @@ export async function deleteSelectedHistory() {
 }
 
 export async function clearAllHistory() {
+  if (_tdHistoryLoading || _tdHistoryError) return toast('历史记录正在加载或加载失败，暂不可清空');
   if (!historyItems.length) return toast('当前没有历史记录');
   if (!confirm(_tdGetI18n().text('确定清空全部历史任务记录？该操作不可恢复。'))) return;
   try {
@@ -408,6 +508,7 @@ registerActions({
   renderHistoryPane,
   rerunHistoryTask,
   handoffHistoryToUpscale,
+  handoffPreservedStage1ToUpscale,
   prefillFromHistory,
   deleteHistoryTask,
   deleteSelectedHistory,
