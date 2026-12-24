@@ -979,12 +979,32 @@ export function expandStep(id, doScroll = true) {
   const card = document.getElementById(id);
   if (!card) return;
   const box = card.parentElement;
+  // Accordion is mutually exclusive: collapsing the previously-open card above shifts `card` upward
+  // by its height. Without preserving viewport position, `doScroll=false` lets the browser fling the page
+  // (and focus) off the top of the screen when opening e.g. `ps-4` or `ps-5`.
+  const beforeTop = card.getBoundingClientRect().top;
+  const scrollYBefore = window.scrollY;
   Array.from(box.children).forEach(c => {
     if (c.classList.contains('card')) c.classList.toggle('collapsed', c.id !== id);
   });
   syncRailActive(id);
   updateStepSummaries();
-  if (doScroll) card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if (doScroll) {
+    card.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } else if (typeof window !== 'undefined' && typeof window.scrollBy === 'function') {
+    const delta = card.getBoundingClientRect().top - beforeTop;
+    if (delta) window.scrollBy({ top: delta, left: 0, behavior: 'instant' });
+    if (window.scrollY !== scrollYBefore && Math.abs(card.getBoundingClientRect().top - beforeTop) > 4) {
+      // Fallback for environments ignoring behavior:'instant'.
+      window.scrollTo(0, scrollYBefore + delta);
+    }
+  }
+  // Keep focus anchored on the clicked card header so keyboard/screen-reader focus isn't lost.
+  const hd = card.querySelector?.(':scope > .pipe-hd');
+  if (hd && document.activeElement !== hd) {
+    if (!hd.hasAttribute('tabindex')) hd.setAttribute('tabindex', '-1');
+    hd.focus?.({ preventScroll: true });
+  }
 }
 
 export function resetSteps(taskKey) {

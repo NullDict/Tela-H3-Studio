@@ -829,7 +829,8 @@ class ControlNetDialsRefsSparkTests(unittest.TestCase):
             # generation_runner strips :match/:max modifiers before local file checks (color_match & swap extra refs)
             runner_src = (Path(__file__).resolve().parent.parent / "studio" / "services" / "generation_runner.py").read_text(encoding="utf-8")
             self.assertIn('cm_src_path = _parse_ref_item_modifiers(cm_src_raw)["path"]', runner_src)
-            self.assertIn('cleaned_extra = _parse_ref_item_modifiers(str(raw_extra or ""))["path"]', runner_src)
+            self.assertIn('cleaned = _parse_ref_item_modifiers(raw_s)["path"]', runner_src)
+            self.assertIn('extra_imgs = [Path(_parse_ref_item_modifiers(str(e))["path"]) for e in extra_raw_entries]', runner_src)
 
     def test_windows_gbk_staging_preserves_modifiers_across_v0520_flags(self):
         with tempfile.TemporaryDirectory() as tmp:

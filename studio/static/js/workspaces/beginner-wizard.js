@@ -1146,12 +1146,28 @@ export function bwOnPresetDeleted(t) {
 export function bwEnableViggleBlendMode() {
   state.swap.roleInputMode = 'blended_frame';
   setSwapEngine('viggle_swap', { preserveCkpt: true, preserveMp: true, silent: true });
-  syncSwapField('pins', '0');
+  const nImgs = (state.swap.rolePath ? 1 : 0) + (state.swap.extraRefs || []).filter(x => String(x?.path || '').trim()).length;
+  const pinsList = nImgs > 1 ? ['0', ...Array.from({ length: nImgs - 1 }, () => 'none')] : ['0'];
+  syncSwapField('pins', pinsList.join(','));
   syncSwapField('keyframeUntil', 0.9);
   invokeAction('renderSwapDrops');
   bwRenderSwapGuideBanners();
   schedulePreview(true);
   toast('已切换为 Viggle 首帧融图模式，并自动锁定第 0 帧');
+}
+
+export function bwDisableViggleBlendMode() {
+  state.swap.roleInputMode = 'character';
+  // Only clear pins that look like the automatic blend-mode lock (0 / 0,none,none...);
+  // keep any manually customised pins untouched.
+  const curPins = String(state.swap.pins || '').trim();
+  if (/^0(?:\s*[,，]\s*(?:none|off|-|x)\s*)*$/i.test(curPins)) {
+    syncSwapField('pins', '');
+  }
+  invokeAction('renderSwapDrops');
+  bwRenderSwapGuideBanners();
+  schedulePreview(true);
+  toast('已切回 Viggle 角色立绘模式');
 }
 
 export function bwRenderSwapGuideBanners() {
@@ -1165,7 +1181,11 @@ export function bwRenderSwapGuideBanners() {
   const isBlend = eng === 'viggle_swap' && state.swap.roleInputMode === 'blended_frame';
   const rows = [];
   if (isBlend) {
-    rows.push(`<div class="bw-swap-tip is-info"><span>💡 <b>首帧融图模式已开启：</b>请先做一张把新角色融进原视频第一帧的融图再上传，系统已自动锁定第 0 帧，换脸和光影最稳。</span></div>`);
+    const isProMode = !!document.getElementById('proView') && !document.getElementById('proView').classList.contains('hidden');
+    const backBtn = isProMode
+      ? '<button type="button" class="btn btn-sm" onclick="bwDisableViggleBlendMode()">切回角色立绘模式</button>'
+      : '';
+    rows.push(`<div class="bw-swap-tip is-info"><span>💡 <b>首帧融图模式已开启：</b>请先做一张把新角色融进原视频第一帧的融图再上传，系统已自动锁定第 0 帧，换脸和光影最稳。</span>${backBtn}</div>`);
   } else if (eng === 'viggle_swap') {
     rows.push(`<div class="bw-swap-tip is-info"><span>💡 <b>Viggle 使用建议：</b>最好先准备一张把新角色融进原视频首帧的「首帧融图」再上传，换脸与光影衔接会明显更稳。</span><button type="button" class="btn btn-sm btn-blue" onclick="bwEnableViggleBlendMode()">切换为融图模式</button></div>`);
   }
@@ -1215,16 +1235,23 @@ export async function bwWatchSwapPrompt(btn) {
   const orig = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '写词中...'; }
   try {
+    const swapExtras = (state.swap.extraRefs || []).filter(x => String(x?.path || '').trim());
+    const isViggleSwap = state.swap.engine === 'viggle_swap';
     const res = await callApiJson('/api/swap/watch-prompt', {
       method: 'POST',
       body: JSON.stringify({
         role_image: state.swap.rolePath, guide_video: state.swap.vidPath,
-        extra_images: (state.swap.extraRefs || []).map(x => x.path),
-        extra_ref_roles: resolveSwapExtraRoles(), swap_scene_note: String(state.swap.sceneNote || ''),
+        extra_images: swapExtras.map(x => x.path),
+        extra_ref_roles: resolveSwapExtraRoles(swapExtras),
+        extra_ref_targets: swapExtras.map(x => String(x.target || '')),
+        extra_ref_descs: swapExtras.map(x => String(x.desc || '')),
+        swap_scene_note: String(state.swap.sceneNote || ''),
         prompt_style: 'h3_6section', swap_engine: state.swap.engine || 'ref2va',
-        keep_bg: true, keep_audio: true, blur_mode: state.swap.blurMode || 'none',
+        keep_bg: true, keep_audio: true,
+        blur_mode: (state.swap.engine === 'viggle_swap' || state.swap.engine === 'viggle_edit') ? 'none' : (state.swap.blurMode || 'none'),
         seconds: state.swap.durMode === 'preview_5s' ? 5.0 : Number(state.swap.vidMeta?.duration || 0),
-        notes: state.swap.target || '',
+        target_desc: '',
+        notes: '',
       }),
     });
     const meta = res.meta || {};
@@ -1330,6 +1357,7 @@ registerActions({
   bwSetCatFilter,
   bwOnPresetDeleted,
   bwEnableViggleBlendMode,
+  bwDisableViggleBlendMode,
   bwRenderSwapGuideBanners,
   bwOnSwapVideoUploaded,
   bwWatchSwapPrompt,

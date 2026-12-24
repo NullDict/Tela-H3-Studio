@@ -360,7 +360,7 @@ class TaskManager:
             qctrl.update_active_progress(self.progress_text)
         self._append_log_line(line, preserve_ansi=preserve_ansi, raw_msg=msg)
         low = clean.lower()
-        if "context windowing enabled" in low:
+        if "context windowing enabled" in low or "auto-windowing enabled" in low:
             self._append_log_line(
                 f"{prefix}⚠ 提示：tela 引擎因显存预算上限自动切分了时间窗，建议提高显存预设、减少参考图或降低分辨率，或用 || 分段写作避免重复。"
             )

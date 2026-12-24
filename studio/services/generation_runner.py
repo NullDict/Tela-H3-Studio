@@ -60,7 +60,7 @@ from studio.schemas import (
     VideoGenReq,
 )
 from studio.services.auto_shutdown import AUTO_SHUTDOWN
-from studio.services.comfy_llm import describe_extra_ref_role
+from studio.services.comfy_llm import describe_extra_ref_role, format_swap_target_phrase
 from studio.services.completion_notify import COMPLETION_NOTIFY
 from studio.services.media_gallery import (
     _color_match_image,
@@ -380,6 +380,417 @@ def _is_complete_prompt(text: str) -> bool:
     return bool(_COMPLETE_PROMPT_RE.search(text or ""))
 
 
+def _resolve_char_slots(
+    *,
+    role_desc: str,
+    target_desc: str = "",
+    extra_count: int = 0,
+    extra_ref_roles: list[str] | tuple[str, ...] | None = None,
+    extra_ref_targets: list[str] | tuple[str, ...] | None = None,
+    extra_ref_descs: list[str] | tuple[str, ...] | None = None,
+    include_role1: bool = True,
+    default_role: str = "other",
+) -> tuple[list[dict[str, str]], list[tuple[int, str]]]:
+    """Returns (character_slots, auxiliary_refs) with exact 1-based <Picture N> mapping.
+
+    Mirrors tela ``RefBundle::add``: only image ``--ref`` entries get ``<Picture K>``
+    tags, numbered 1..M in CLI order (guide video is ``<Video 1>`` and never takes a
+    ``<Picture>`` number; ``--refmod`` pictures come after raw image refs).  So
+    ``role_image`` is ``<Picture 1>`` when present, and if it is absent the first
+    extra image becomes ``<Picture 1>``.
+    """
+    roles_list = list(extra_ref_roles or [])
+    if default_role:
+        roles_list = [str(r or "").strip() or default_role for r in roles_list] + (
+            [default_role] * max(0, extra_count - len(roles_list))
+        )
+    targets_list = [str(x or "").strip() for x in (extra_ref_targets or [])]
+    descs_list = [str(x or "").strip() for x in (extra_ref_descs or [])]
+    char_slots: list[dict[str, str]] = []
+    if include_role1:
+        char_slots.append({
+            "pic": "1",
+            "target": target_desc.strip(),
+            "desc": role_desc.strip(),
+            "slot": "角色 1",
+        })
+    aux_extra: list[tuple[int, str]] = []
+    next_pic = (2 if include_role1 else 1)
+    for idx in range(max(0, int(extra_count))):
+        pic_i = next_pic
+        next_pic += 1
+        raw_role = str(roles_list[idx] or "").strip() if idx < len(roles_list) else ""
+        if raw_role.lower() == "character":
+            char_slots.append({
+                "pic": str(pic_i),
+                "target": targets_list[idx] if idx < len(targets_list) else "",
+                "desc": descs_list[idx] if idx < len(descs_list) else "",
+                "slot": "",
+            })
+        else:
+            aux_extra.append((pic_i, raw_role))
+    # Normalize UI slot labels so 角色 N always matches Subject N for multi-character clarity.
+    for i, c in enumerate(char_slots, 1):
+        c["slot"] = f"角色 {i}"
+    return char_slots, aux_extra
+
+
+def _align_swap_run_req_with_existing_extras(req: "SwapGenReq") -> "SwapGenReq":
+    """Filters non-existent extra image files and aligns roles/targets/descs/pins once.
+
+    Called BEFORE `pre_plan` compilation so preview/preflight, prompt assembly, and the
+    final CLI `--ref` + `--pins` all use the exact same picture list and order.
+    """
+    from studio.compilers.media_grid import parse_and_validate_pins
+
+    is_vig = (req.swap_engine or "").strip().lower() == "viggle_swap"
+    raw_roles = list(req.extra_ref_roles or [])
+    raw_targets = list(req.extra_ref_targets or [])
+    raw_descs = list(req.extra_ref_descs or [])
+    raw_pins_list, pins_err = parse_and_validate_pins(req.pins or "")
+    has_role1 = bool((req.role_image or "").strip())
+    raw_total_orig = len(req.extra_ref_images[:12]) + (1 if has_role1 else 0)
+    keep_pins_by_pos = len(raw_pins_list) == raw_total_orig and not pins_err
+
+    kept_imgs: list[str] = []
+    kept_roles: list[str] = []
+    kept_targets: list[str] = []
+    kept_descs: list[str] = []
+    kept_pins: list[str] = []
+    if has_role1 and keep_pins_by_pos:
+        kept_pins.append(str(raw_pins_list[0]))
+
+    for idx, raw_extra in enumerate(req.extra_ref_images):
+        if len(kept_imgs) >= 6:
+            break
+        raw_s = str(raw_extra or "")
+        cleaned = _parse_ref_item_modifiers(raw_s)["path"]
+        if not cleaned or not Path(cleaned).is_file():
+            continue
+        kept_imgs.append(raw_s)
+        rv = str(raw_roles[idx] or "").strip() if idx < len(raw_roles) else ""
+        if not rv:
+            rv = "character" if is_vig else "other"
+        kept_roles.append(rv)
+        kept_targets.append(str(raw_targets[idx] or "").strip() if idx < len(raw_targets) else "")
+        kept_descs.append(str(raw_descs[idx] or "").strip() if idx < len(raw_descs) else "")
+        if keep_pins_by_pos:
+            kept_pins.append(str(raw_pins_list[idx + (1 if has_role1 else 0)]))
+
+    eff_pins = (req.pins or "") if not keep_pins_by_pos else ",".join(kept_pins)
+    # If pins were supplied and ended up misaligned or all-`none`, clear to avoid hard failure.
+    if eff_pins:
+        all_toks = [t for t in eff_pins.replace("，", ",").split(",") if t]
+        if len(all_toks) != len(kept_imgs) + (1 if has_role1 else 0) or all(t == "none" for t in all_toks):
+            eff_pins = ""
+    return req.model_copy(update={
+        "extra_ref_images": kept_imgs,
+        "extra_ref_roles": kept_roles,
+        "extra_ref_targets": kept_targets,
+        "extra_ref_descs": kept_descs,
+        "pins": eff_pins,
+    })
+
+
+def _parse_numeric_pin_pic_numbers(pins_csv: str, image_count: int) -> list[int]:
+    """Returns 1-based `<Picture N>` numbers of raw image refs with numeric `--pins` entries.
+
+    `--pins` has one token per raw image `--ref` in CLI order; `none`/`off`/`-`/`x` leave
+    that image unpinned while it still occupies its image ref slot.
+    Accepts comma, full-width comma, or whitespace separators just like `parse_and_validate_pins`.
+    """
+    cleaned = (pins_csv or "").strip().lower()
+    if not cleaned or cleaned == "off":
+        return []
+    tokens = [t for t in re.split(r"[\s,，]+", cleaned) if t]
+    pinned: list[int] = []
+    for idx in range(min(len(tokens), max(0, int(image_count)))):
+        if tokens[idx] in ("none", "off", "-", "x"):
+            continue
+        try:
+            val = int(tokens[idx])
+        except ValueError:
+            continue
+        if val >= 0:
+            pinned.append(idx + 1)
+    return pinned
+
+
+def _build_viggle_remix_prompt(
+    *,
+    char_slots: list[dict[str, str]],
+    aux_extra: list[tuple[int, str]],
+    bg_extra: list[tuple[int, str]],
+    keep_bg: bool,
+    keep_audio: bool,
+    scene_note: str,
+    is_turnaround: bool,
+    char_type: str,
+    pins_csv: str = "",
+    aux_descs: dict[int, str] | None = None,
+) -> str:
+    """Builds the Viggle Remake six-section target-video prompt (official format).
+
+    Follows Viggle Remake PROMPTING.md and its multi-character examples:
+    - Six sections in exact order; concise single-paragraph is not used.
+    - Written as a description of the target video, never "replace X with Y".
+    - Each new character is its own <Subject N> bound to <Picture pic>.
+    - In subject_definitions each <Subject N> names which performer in <Video 1> it plays.
+    - <Video 1> (source video editing): fully_preserved (or partially_preserved if the
+      background is replaced) — shot, camera, motion, timing and performance stay.
+    - <Picture pic> is reference; <Subject N> is fully_preserved with concrete traits.
+    - Raw sheets stay character reference images even when pinned (pixel pinning is
+      handled by the engine); never call a plain character sheet a painted background frame.
+    """
+    from studio.compilers.media_grid import parse_and_validate_pins
+
+    parsed_pins, pins_err = parse_and_validate_pins(pins_csv)
+    norm_pins_csv = ",".join(str(x) for x in parsed_pins) if (not pins_err and parsed_pins) else ""
+
+    def _pic(item: dict[str, str]) -> int:
+        if item.get("pic"):
+            return int(item["pic"])
+        return 1
+
+    def _target(item: dict[str, str]) -> str:
+        raw = str(item.get("target") or "").strip()
+        if not raw:
+            return "the main performer" if item is char_slots[0] else "the matching performer in <Video 1>"
+        return format_swap_target_phrase(raw)
+
+    def _desc_phrase(item: dict[str, str]) -> str:
+        raw = str(item.get("desc") or "").strip().rstrip(".")
+        return raw if raw else f"the exact character design shown in <Picture {_pic(item)}>"
+
+    def _join_and(items: list[str]) -> str:
+        if not items:
+            return ""
+        if len(items) == 1:
+            return items[0]
+        return ", ".join(items[:-1]) + " and " + items[-1]
+
+    def _join_comma_and(items: list[str]) -> str:
+        if not items:
+            return ""
+        if len(items) == 1:
+            return items[0]
+        return ", ".join(items[:-1]) + ", and " + items[-1]
+
+    # Never emit an empty cast sentence when no raw character slot was resolved (e.g. RefMod-only).
+    if not char_slots:
+        raise ValueError("Viggle auto-prompt requires at least one character reference image or character slot.")
+
+    n = len(char_slots)
+    pic_labels = [_pic(it) for it in char_slots]
+    picture_refs = _join_and([f"<Picture {p}>" for p in pic_labels])
+    bg_pics = [p for p, _ in bg_extra]
+    bg_tags = _join_and([f"<Picture {k}>" for k in bg_pics])
+    aux_descs = aux_descs or {}
+    keyframe_aux = [
+        (p, r) for p, r in aux_extra
+        if str(r).strip().lower() in ("keyframe_first", "keyframe_mid")
+    ]
+    plain_aux = [
+        (p, r) for p, r in aux_extra
+        if str(r).strip().lower() not in ("keyframe_first", "keyframe_mid")
+    ]
+    char_pic_nums = set(pic_labels)
+    aux_pic_nums = {p for p, _ in aux_extra} | set(bg_pics)
+    raw_img_count = max(pic_labels + list(aux_pic_nums) + [0])
+    pinned_pic_nums = _parse_numeric_pin_pic_numbers(norm_pins_csv, raw_img_count)
+    pin_token_by_pic: dict[int, str] = {}
+    parsed_norm_tokens = [t for t in re.split(r"[\s,，]+", (norm_pins_csv or "").strip()) if t]
+    for i in range(min(len(parsed_norm_tokens), raw_img_count)):
+        pin_token_by_pic[i + 1] = parsed_norm_tokens[i]
+    scene_clean = " ".join((scene_note or "").split()).strip()
+    scene_suffix = f" {scene_clean.rstrip('.')}." if scene_clean else ""
+    bg_lit = "lighting and " if keep_bg else ""
+
+    if char_type == "cartoon_3d":
+        style_lead = (
+            "A 3D cartoon animated shot with compact stylized character proportions, "
+            + (f"matching the {bg_lit}framing of <Video 1>" if keep_bg else "with natural lighting consistent with the scene")
+        )
+    elif char_type == "anime":
+        style_lead = (
+            "A 2D anime-styled shot "
+            + (f"matching the {bg_lit}palette and framing of <Video 1>" if keep_bg else "matching the framing of <Video 1>")
+        )
+    else:
+        style_lead = (
+            "A photorealistic live-action shot "
+            + (f"matching the {bg_lit}color grading and natural textures of <Video 1>" if keep_bg else "with natural colors and textures")
+        )
+
+    subject_defs: list[str] = []
+    pinned_char_pics = [p for p in pinned_pic_nums if p in char_pic_nums]
+    unpinned_char_pics = [p for p in pic_labels if p not in pinned_char_pics]
+    for pic in pinned_char_pics:
+        frame_no = pin_token_by_pic.get(pic, "0")
+        total_sec = max(0.0, float(frame_no)) / 24.0
+        mm = int(total_sec // 60)
+        ss = total_sec - mm * 60
+        ts_txt = f"{mm:02d}:{ss:06.3f}"
+        subj_no = next((i + 1 for i, it in enumerate(char_slots) if _pic(it) == pic), 1)
+        subject_defs.append(
+            f"<Picture {pic}> is also anchored as a keyframe at window frame {frame_no} ({ts_txt}), "
+            f"locking <Subject {subj_no}>'s placement and appearance at that moment while its scene lighting follows <Video 1>."
+        )
+    if pinned_pic_nums and unpinned_char_pics:
+        up_tags = _join_and([f"<Picture {p}>" for p in unpinned_char_pics])
+        verb = "is" if len(unpinned_char_pics) == 1 else "are"
+        noun = "reference image" if len(unpinned_char_pics) == 1 else "reference images"
+        subject_defs.append(f"{up_tags} {verb} an unpinned character reference image only." if len(unpinned_char_pics) == 1 else f"{up_tags} {verb} unpinned character {noun} only.")
+    for idx, item in enumerate(char_slots):
+        pic = _pic(item)
+        # Never mention grids/panels/multi-view sheets in prompts (tela minimax-h3.md rule);
+        # describe each character naturally as ONE single person.
+        subject_defs.append(
+            f"<Subject {idx + 1}> is the character from <Picture {pic}>: {_desc_phrase(item)}. "
+            f"<Subject {idx + 1}> plays the role of {_target(item)} from <Video 1>."
+        )
+    for pic, role in plain_aux:
+        subject_defs.append(f"<Picture {pic}> supplies only the {describe_extra_ref_role(role)} needed for the target video, not the background or pose of the reference photo.")
+    for pic, role in keyframe_aux:
+        frame_no = pin_token_by_pic.get(pic, "0")
+        try:
+            total_sec = max(0.0, float(frame_no)) / 24.0
+        except (TypeError, ValueError):
+            total_sec = 0.0
+        mm = int(total_sec // 60)
+        ss = total_sec - mm * 60
+        ts_txt = f"{mm:02d}:{ss:06.3f}"
+        kd = " ".join(str(aux_descs.get(pic, "") or "").split()).strip().rstrip(".")
+        kd_clause = f" It shows: {kd}." if kd else ""
+        subject_defs.append(
+            f"<Picture {pic}> is a painted keyframe reference showing the target video at window frame {frame_no} ({ts_txt}); "
+            f"use it as the composition, pose and appearance anchor at that moment.{kd_clause}"
+        )
+    for pic, role in bg_extra:
+        subject_defs.append(
+            f"<Picture {pic}> is the new background and environment reference: "
+            "it supplies the replacement setting, architecture, props and color palette."
+        )
+    subject_defs.append(
+        "<Video 1> is the source video for the editing task, supplying the shot framing, camera movement, "
+        + ("performer motion, choreography, timing and the background environment." if keep_bg else "performer motion, choreography and timing.")
+    )
+    if keep_audio:
+        subject_defs.append("The original soundtrack of <Video 1> continues throughout the target video.")
+
+    summary_parts = [f"{_target(it)} becomes <Subject {idx + 1}>" for idx, it in enumerate(char_slots)]
+    summary_rest = (
+        f"The background setting changes to match {bg_tags}; everyone else stays as in <Video 1>."
+        if bg_pics
+        else ("Everyone else and the background stay as in <Video 1>." if keep_bg else "The other people stay as in <Video 1>.")
+    )
+    summary_line = (
+        f"[video editing + character replacement{' + audio reuse' if keep_audio else ''}] "
+        f"The target video is an edited version of <Video 1> in which {_join_comma_and(summary_parts)}, "
+        f"looking exactly as they do in {picture_refs}. "
+        f"{summary_rest} "
+        + (f"The shot framing, camera movement, lighting of the scene, motion, timing and performance progression of <Video 1> are kept."
+         if keep_bg and not bg_pics
+         else f"The shot framing, camera movement, motion, timing and performance progression of <Video 1> are kept.")
+    )
+
+    replaced_targets_summary = _join_and([f"{_target(it)} (replaced by <Subject {idx + 1}>)" for idx, it in enumerate(char_slots)])
+    if bg_pics or not keep_bg:
+        retain_video = (
+            "<Video 1> (source video editing): partially_preserved - the shot framing, camera framing and movement, "
+            "performer motion, choreography, timing and spatial paths are copied frame for frame; "
+            f"the original face, hair, body and clothing of {replaced_targets_summary} are completely replaced and not kept; "
+            + ("the background and environment are replaced by the new setting reference." if bg_pics else "the background setting is not constrained.")
+        )
+    else:
+        retain_video = (
+            "<Video 1> (source video editing): fully_preserved - the shot framing, camera movement, "
+            "scene lighting, background, environment, and the motion, paths and timing of every performance are copied frame for frame, "
+            f"while the original face, hair, body and clothing of {replaced_targets_summary} are completely replaced."
+        )
+
+    detailed_intro = (
+        f"{style_lead}. [Shot 1] A shot matching the framing and camera movement of <Video 1>: "
+        + _join_comma_and([
+            f"<Subject {idx + 1}> ({_desc_phrase(it)}) takes the place of {_target(it)}"
+            for idx, it in enumerate(char_slots)
+        ])
+        + ". They perform the exact same movements, gestures, expressions and choreography as the corresponding performers in <Video 1>, "
+          "in the same positions and with the same timing from the first frame to the last."
+    )
+    if bg_pics:
+        bg_detail = " The background environment, architecture, props and color palette follow " + ", ".join(f"<Picture {k}>" for k in bg_pics) + "."
+    elif keep_bg:
+        bg_detail = " The background, environment and lighting remain exactly as in <Video 1>."
+    else:
+        bg_detail = " The background environment follows the natural setting while camera and motion follow <Video 1>."
+
+    lock_traits = [
+        f"<Subject {idx + 1}> keeps the exact face, hair, body proportions and outfit from <Picture {_pic(it)}>"
+        for idx, it in enumerate(char_slots)
+    ]
+    lock_tail = (
+        "Only these characters change; everyone else and everything else in the scene stay as in <Video 1>."
+        if keep_bg and not bg_pics
+        else ("Only these characters and the background setting change; everyone else and the camera movement stay as in <Video 1>." if bg_pics else "Only these characters change; everyone else and camera movement stay as in <Video 1>.")
+    )
+
+    lines = [
+        "subject_definitions:",
+        *subject_defs,
+        "",
+        "summary:",
+        summary_line,
+        "",
+        "retention_analysis:",
+        retain_video,
+    ]
+    for idx, it in enumerate(char_slots):
+        pic = _pic(it)
+        lines.append(
+            f"<Picture {pic}>: reference - character reference for <Subject {idx + 1}>; "
+            f"only the character's face, hair, skin, body proportions, outfit and accessories come from <Picture {pic}>, not its background or pose."
+        )
+    for idx, it in enumerate(char_slots):
+        pic = _pic(it)
+        other_pics = [f"<Picture {_pic(o)}>" for j, o in enumerate(char_slots) if j != idx]
+        sep_clause = (
+            f" Keep <Subject {idx + 1}> completely separate from {_join_and(other_pics)} with zero outfit, color, or hair blending."
+            if other_pics
+            else ""
+        )
+        lines.append(
+            f"<Subject {idx + 1}> (throughout [Shot 1]): fully_preserved - {_desc_phrase(it)} from <Picture {pic}> "
+            f"stays identical in every frame, including wide shots, turns and motion blur.{sep_clause}"
+        )
+    for pic, role in plain_aux:
+        rdesc = describe_extra_ref_role(role)
+        lines.append(f"<Picture {pic}> ({rdesc}): reference - only the {rdesc} is applied to <Subject 1> or the target design.")
+    for pic, _role in keyframe_aux:
+        lines.append(
+            f"<Picture {pic}> (painted keyframe): reference - supplies the target composition, pose and character appearance at that frame."
+        )
+    for pic in bg_pics:
+        lines.append(
+            f"<Picture {pic}> (background environment): fully_preserved - the architecture, props, lighting and palette "
+            f"of the setting from <Picture {pic}> are kept consistently."
+        )
+
+    lines += [
+        "",
+        "detailed_description:",
+        detailed_intro + bg_detail + scene_suffix,
+        f"In every frame, from the first to the last, {_join_comma_and(lock_traits)}; each performer's outfit never swaps with another character. {lock_tail}",
+        "",
+        "overall_soundscape:",
+        "The source soundtrack continues throughout, with natural ambient sound matching the scene." if keep_audio else "Natural ambient sound matching the scene.",
+        "",
+        "non_diegetic_music:",
+        "N/A",
+    ]
+    return "\n".join(lines)
+
+
 def _build_swap_prompt(
     *,
     role_desc: str,
@@ -392,14 +803,22 @@ def _build_swap_prompt(
     keep_audio: bool = True,
     extra_count: int = 0,
     extra_ref_roles: list[str] | tuple[str, ...] | None = None,
+    extra_ref_targets: list[str] | tuple[str, ...] | None = None,
+    extra_ref_descs: list[str] | tuple[str, ...] | None = None,
+    is_viggle_swap: bool = False,
+    pins_csv: str = "",
+    include_role1: bool = True,
     swap_scene_note: str = "",
+    has_visual_refmod: bool = False,
 ) -> str:
+    if is_viggle_swap and not (role_desc or "").strip() and include_role1:
+        role_desc = "the replacement character"
     desc = role_desc.strip()
     has_desc = bool(desc)
     if not has_desc:
         desc = "the character"
     target_raw = target_desc.strip()
-    blurred = blur_mode != "none"
+    blurred = blur_mode != "none" and not is_viggle_swap
     if target_raw:
         target_short = f"the blurred {target_raw}" if blurred else f"the {target_raw}"
     else:
@@ -410,10 +829,69 @@ def _build_swap_prompt(
         if is_turnaround
         else ""
     )
-    roles_list = list(extra_ref_roles or [])
+    roles_list = [str(r or "").strip() for r in (extra_ref_roles or [])]
+    if not is_viggle_swap and not include_role1:
+        # Ref2VA templates below anchor <Subject 1> to <Picture 1> (the first raw extra image
+        # when role_image is absent). Bind role_desc/target_desc to that first slot instead of dropping them.
+        include_role1 = True
+        has_role1_for_bind = False
+    else:
+        has_role1_for_bind = include_role1
+    char_slots, aux_extra = _resolve_char_slots(
+        role_desc=role_desc if has_role1_for_bind or not is_viggle_swap else "",
+        target_desc=target_desc if has_role1_for_bind or not is_viggle_swap else "",
+        extra_count=extra_count,
+        extra_ref_roles=roles_list,
+        extra_ref_targets=extra_ref_targets,
+        extra_ref_descs=extra_ref_descs,
+        include_role1=include_role1,
+        default_role="character" if is_viggle_swap else "",
+    )
+    if not is_viggle_swap and not has_role1_for_bind:
+        # Role 1 image was absent: <Picture 1> is the first extra image. Fold target_desc/role_desc into slot 1.
+        char_slots[0]["target"] = target_desc.strip() or char_slots[0]["target"]
+        char_slots[0]["desc"] = role_desc.strip() or char_slots[0]["desc"]
+
+    if is_viggle_swap and not char_slots and has_visual_refmod:
+        # Pure RefMod character swap: in tela remake, visual RefMod items follow raw image refs
+        # in `<Picture>` numbering (`codecs.cpp`), so the first visual RefMod is `<Picture {extra_count + 1}>`.
+        char_slots.append({
+            "pic": str(extra_count + 1),
+            "target": target_desc.strip(),
+            "desc": (role_desc.strip() or "the character shown in the reference module"),
+            "slot": "角色 1",
+        })
+    bg_extra = [(p, r) for p, r in aux_extra if str(r).strip().lower() == "bg"]
+    non_bg_aux = [(p, r) for p, r in aux_extra if str(r).strip().lower() != "bg"]
+
+    if is_viggle_swap:
+        _aux_descs = {
+            p: (
+                str((extra_ref_descs or [])[p - (2 if include_role1 else 1)])
+                if 0 <= p - (2 if include_role1 else 1) < len(extra_ref_descs or [])
+                else ""
+            )
+            for p, _ in non_bg_aux
+        }
+        return _build_viggle_remix_prompt(
+            char_slots=char_slots,
+            aux_extra=non_bg_aux,
+            bg_extra=bg_extra,
+            keep_bg=keep_bg,
+            keep_audio=keep_audio,
+            scene_note=swap_scene_note,
+            is_turnaround=is_turnaround,
+            char_type=char_type,
+            pins_csv=pins_csv,
+            aux_descs=_aux_descs,
+        )
+
     extra_parts: list[str] = []
-    for idx, pic_i in enumerate(range(2, extra_count + 2)):
-        raw_role = str(roles_list[idx] if idx < len(roles_list) else "").strip()
+    extra_role_start_idx = 1 if not has_role1_for_bind else 0
+    extra_pic_start = 2
+    for pic_i in range(extra_pic_start, extra_count + 2):
+        idx = pic_i - 2 + extra_role_start_idx
+        raw_role = str(roles_list[idx] or "").strip() if idx < len(roles_list) else ""
         if raw_role and raw_role.lower() != "other":
             extra_parts.append(f"<Picture {pic_i}> ({describe_extra_ref_role(raw_role)})")
         else:
@@ -439,8 +917,9 @@ def _build_swap_prompt(
 
     if prompt_style == "h3_6section":
         lines = ["subject_definitions:", f"<Subject 1> is {lead} {desc} from <Picture 1>{turnaround_note}."]
-        for idx, pic_i in enumerate(range(2, extra_count + 2)):
-            raw_role = str(roles_list[idx] if idx < len(roles_list) else "").strip()
+        for pic_i in range(extra_pic_start, extra_count + 2):
+            idx = pic_i - 2 + extra_role_start_idx
+            raw_role = str(roles_list[idx] or "").strip() if idx < len(roles_list) else ""
             lines.append(f"<Picture {pic_i}> provides {describe_extra_ref_role(raw_role)}.")
         lines += [
             f"<Subject 2> is {target_short} in <Video 1>, the one being replaced.",
@@ -1604,6 +2083,7 @@ def _worker_gen_swap(
         raw_est_f = int(meta.get("nb_frames") or round(float(meta.get("duration") or 15.0) * 24.0))
         est_grid_f, _ = calc_pad_fn(raw_est_f) if raw_est_f >= 5 else (0, 0)
         est_dur = round(est_grid_f / 24.0, 2) if est_grid_f > 0 else float(meta.get("duration") or 15.0)
+    run_req = _align_swap_run_req_with_existing_extras(run_req)
     pre_plan = app_attr("compile_swap_plan", compile_swap_plan)(
         run_req, cfg, doc, target_size=target_size, clip_dur=est_dur, is_preview=False
     )
@@ -1659,7 +2139,11 @@ def _worker_gen_swap(
         grid_frames, pad_frames = calc_pad_fn(orig_frames)
         orig_has_audio = bool(orig_meta.get("has_audio"))
 
-        if req.blur_mode == "none":
+        is_viggle_engine = (req.swap_engine or "").strip().lower() in ("viggle_swap", "viggle_edit")
+        if is_viggle_engine and req.blur_mode != "none":
+            if tasks is not None:
+                tasks.log("Viggle Remake 使用原始未模糊 guide（角色定位由提示词与原片画面承担），本次已跳过人物模糊预处理。")
+        if req.blur_mode == "none" or is_viggle_engine:
             if pad_frames > 0:
                 if tasks is not None:
                     tasks.log(
@@ -1719,19 +2203,17 @@ def _worker_gen_swap(
         else:
             final_audio = req.audio_mode
 
-        raw_roles = list(getattr(req, "extra_ref_roles", None) or [])
-        extra_imgs: list[Path] = []
-        extra_roles: list[str] = []
-        for idx, raw_extra in enumerate(req.extra_ref_images):
-            cleaned_extra = _parse_ref_item_modifiers(str(raw_extra or ""))["path"]
-            if cleaned_extra and Path(cleaned_extra).is_file():
-                extra_imgs.append(Path(cleaned_extra))
-                extra_roles.append(str(raw_roles[idx]).strip() if idx < len(raw_roles) else "")
-                if len(extra_imgs) >= 6:
-                    break
+        # `run_req` was already aligned with existing files before pre_plan; keep four arrays in sync.
+        extra_raw_entries = list(run_req.extra_ref_images or [])
+        extra_roles = list(run_req.extra_ref_roles or [])
+        extra_targets = list(run_req.extra_ref_targets or [])
+        extra_descs = list(run_req.extra_ref_descs or [])
+        extra_imgs = [Path(_parse_ref_item_modifiers(str(e))["path"]) for e in extra_raw_entries]
+        eff_pins = run_req.pins or ""
 
         custom_prompt = _unwrap_nested_swap_prompt(req.custom_prompt)
         is_viggle_edit = (req.swap_engine or "ref2va").strip().lower() == "viggle_edit"
+        has_role1_image = bool((req.role_image or "").strip()) or (role_p is not None and role_p.is_file())
         if custom_prompt.strip():
             final_prompt = custom_prompt.strip()
         elif is_viggle_edit:
@@ -1750,11 +2232,34 @@ def _worker_gen_swap(
                 keep_audio=final_audio == "forced",
                 extra_count=len(extra_imgs),
                 extra_ref_roles=extra_roles,
+                extra_ref_targets=extra_targets,
+                extra_ref_descs=extra_descs,
+                is_viggle_swap=(req.swap_engine or "").strip().lower() == "viggle_swap",
+                pins_csv=eff_pins,
+                include_role1=has_role1_image,
                 swap_scene_note=getattr(req, "swap_scene_note", ""),
+                has_visual_refmod=has_visual_refmod,
             )
 
         clip_dur = float(in_meta.get("duration") or (5.17 if req.duration_mode == "preview_5s" else 15.0))
         pfile = write_prompt("swap", final_prompt)
+        used_ref_count = len(extra_imgs) + (1 if has_role1_image else 0)
+        if tasks is not None:
+            if custom_prompt.strip() and (req.swap_engine or "").strip().lower() == "viggle_swap":
+                tasks.log("提示：当前「最终换人提示词」非空，正在按自定义提示词渲染；上方角色槽位的修改不会写入自定义提示词。如需自动按槽位生成，请点「重置为自动拼接」。")
+            if has_role1_image:
+                tasks.log(f"角色图传入顺序：角色 1 = <Picture 1> ({Path(str(req.role_image).strip()).name})")
+            _extra_pic_start = 2 if has_role1_image else 1
+            for _off, _p in enumerate(extra_imgs):
+                _pic_no = _extra_pic_start + _off
+                tasks.log(f"角色图传入顺序：追加槽 {_off + 1} = <Picture {_pic_no}> ({_p.name}, 角色类型={extra_roles[_off]})")
+            if "<Picture" in final_prompt:
+                import re as _re_pic
+                _used_pics = sorted({int(m.group(1)) for m in _re_pic.finditer(r"<Picture (\d+)>", final_prompt)})
+                tasks.log(f"提示词引用的 <Picture> 编号：{_used_pics}；实际传入图片数：{used_ref_count}")
+                _missing_pics = [n for n in _used_pics if n < 1 or n > used_ref_count]
+                if _missing_pics:
+                    tasks.log(f"警告：提示词引用了超出范围的 <Picture {_missing_pics}>（实际图片仅 <Picture 1..{used_ref_count}>），请检查自定义提示词或角色槽图片。")
         neg_arg = ""
         if float(req.cfg or 1.0) > 1.0 and req.prompt_neg.strip():
             neg_file = write_prompt("swap_neg", req.prompt_neg)

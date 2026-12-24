@@ -43,6 +43,10 @@ class V058UpdatesTests(unittest.TestCase):
         orig_exe = core_context.TELA_EXE
         orig_bin = core_context.BIN_DIR
         orig_tbd = getattr(core_context, "TELA_BIN_DIR", orig_bin)
+        orig_caps = studio_app._CLI_CAPS_CACHE
+        orig_doc = studio_app._DOCTOR_CACHE
+        studio_app._CLI_CAPS_CACHE = {"sig": (1, 2), "caps": {"sentinel": True}}
+        studio_app._DOCTOR_CACHE = {"ts": 1.0, "models_dir": "sentinel", "device": 0, "data": {"sentinel": True}}
         with tempfile.TemporaryDirectory() as td:
             custom_dir = Path(td) / "my_tela"
             custom_dir.mkdir(parents=True)
@@ -70,6 +74,11 @@ class V058UpdatesTests(unittest.TestCase):
                     self.assertEqual(saved_cfgs[-1]["tela_bin_dir"], str(custom_dir))
                     self.assertEqual(core_context.TELA_EXE, fake_exe)
                     self.assertEqual(core_context.BIN_DIR, orig_bin)
+                    self.assertEqual(set(studio_app._CLI_CAPS_CACHE), {"sig", "caps"})
+                    self.assertIsNone(studio_app._CLI_CAPS_CACHE["sig"])
+                    self.assertIsNone(studio_app._CLI_CAPS_CACHE["caps"])
+                    self.assertEqual(set(studio_app._DOCTOR_CACHE), {"ts", "models_dir", "device", "data"})
+                    self.assertIsNone(studio_app._DOCTOR_CACHE["data"])
 
                     # Empty string resets back to built-in bin/
                     model_env_ops.save_settings_service(SettingsReq(tela_bin_dir=""))
@@ -78,6 +87,8 @@ class V058UpdatesTests(unittest.TestCase):
             finally:
                 core_context.apply_tela_bin_dir("" if orig_tbd == orig_bin else str(orig_tbd))
                 core_context.TELA_EXE = orig_exe
+                studio_app._CLI_CAPS_CACHE = orig_caps
+                studio_app._DOCTOR_CACHE = orig_doc
 
     def test_media_save_as_download_reveal_and_traversal_guard(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -1604,10 +1604,12 @@ def save_settings_service(req: SettingsReq) -> dict[str, Any]:
         app_attr("apply_tela_bin_dir", _apply_tbd)(cfg["tela_bin_dir"])
         caps_cache = app_attr("_CLI_CAPS_CACHE", None)
         if isinstance(caps_cache, dict):
-            caps_cache.clear()
+            caps_cache["sig"] = None
+            caps_cache["caps"] = None
         doc_cache = app_attr("_DOCTOR_CACHE", None)
         if isinstance(doc_cache, dict):
-            doc_cache.clear()
+            doc_cache["ts"] = 0.0
+            doc_cache["data"] = None
         inv_caches()
     if req.gpu_device is not None:
         cfg["gpu_device"] = max(0, int(req.gpu_device))

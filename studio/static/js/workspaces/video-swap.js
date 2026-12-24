@@ -6,9 +6,9 @@ import { state, PIKA_6STEP_KNOTS } from '../core/store-schema.js';
 import { esc, numOr, toast, setFieldHint, registerActions, invokeAction, secToFrames, getActiveCanvasSize, refreshResolutionLabels, _refreshCustomSizeUi, buildThumbUrl } from '../core/binding-actions.js';
 import { callApiJson } from '../core/api-stream.js';
 import { _refreshChainedUpscaleUi, autoRecipeLabel, expandStep, getSwapCtaLabel, inferLoraFamilyJs, inferVideoTargetRoleJs, refreshCompatibilitySelects, refreshOom, renderExtraLoras, setMode, syncSearchSelect, syncSparkReblockReuse, updateStepSummaries } from '../components/shared-panels.js';
-import { _dropDimPill, _parseRefItemModifiers, _refChipOrdHtml, attachRefReorderHandlers, buildSwapTemplateText, captureDraftPrompt, pickFile, renderSwapAiInputsSummary, renderSwapExtraList, renderSwapExtras, resolveSwapExtraRoles, syncSwapExtraRole, thumbAttrs } from '../components/media-prompt.js';
+import { _dropDimPill, _parseRefItemModifiers, _refChipOrdHtml, attachRefReorderHandlers, buildSwapTemplateText, captureDraftPrompt, pickFile, renderSwapAiInputsSummary, renderSwapCharSlots, renderSwapExtraList, renderSwapExtras, renderSwapTargetSelects, resolveSwapExtraRoles, syncSwapStyleLock, syncSwapExtraRole, thumbAttrs } from '../components/media-prompt.js';
 import { _shotBaseName, _parseShotRefmodItem, renderShotCards } from './video-storyboard.js';
-export { resolveSwapExtraRoles, renderSwapAiInputsSummary, syncSwapExtraRole, renderSwapExtras, renderSwapExtraList, buildSwapTemplateText, _shotBaseName, _parseShotRefmodItem, renderShotCards };
+export { resolveSwapExtraRoles, renderSwapAiInputsSummary, renderSwapCharSlots, renderSwapTargetSelects, syncSwapExtraRole, renderSwapExtras, renderSwapExtraList, buildSwapTemplateText, _shotBaseName, _parseShotRefmodItem, renderShotCards };
 
 function _vsGetI18n() {
   return typeof I18n !== 'undefined' ? I18n : globalThis.I18n;
@@ -36,6 +36,83 @@ function _vsToggleIds(ids, hide) {
   ids.forEach(id => document.getElementById(id)?.classList?.toggle('hidden', !!hide));
 }
 
+function _swapApplyViggleLayout(isViggleSwap) {
+  const isEdit = state.swap.engine === 'viggle_edit';
+  const isRemake = isViggleSwap || isEdit;
+  const roleDrop = document.getElementById('pSwapRoleDrop'), roleGrid = roleDrop?.parentElement;
+  if (roleGrid && roleGrid.style) roleGrid.style.gridTemplateColumns = isViggleSwap ? '1fr' : '';
+  if (roleDrop) roleDrop.classList?.toggle('hidden', isViggleSwap);
+  // Hide the legacy Ref2VA target/roleDesc row in Viggle: slot 1 in the character-slot panel
+  // already edits state.swap.target and state.swap.roleDesc (removes duplicate UI).
+  const targetRow = document.getElementById('pSwapTarget')?.closest?.('.g2');
+  if (targetRow) targetRow.classList?.toggle('hidden', isViggleSwap);
+  // `psBlur` is ignored by Viggle Remake (unblurred guide) — hide it there to avoid misleading UI.
+  const blurCell = document.getElementById('psBlur')?.parentNode;
+  if (blurCell) blurCell.classList?.toggle('hidden', isRemake);
+  const blurGrid = blurCell?.parentNode;
+  if (blurGrid?.classList) {
+    if (isRemake) { blurGrid.classList.remove('g3'); blurGrid.classList.add('g2'); }
+    else { blurGrid.classList.remove('g2'); blurGrid.classList.add('g3'); }
+  }
+}
+
+let _swapMultiRoleUiReady = false;
+export function initSwapMultiRoleUi() {
+  if (_swapMultiRoleUiReady || typeof document === 'undefined') return;
+  _swapMultiRoleUiReady = true;
+  if (!document.getElementById('pSwapCharSlotsWrap')) {
+    const extraEl = document.getElementById('pSwapExtraWrap');
+    if (extraEl && typeof extraEl.insertAdjacentHTML === 'function') extraEl.insertAdjacentHTML('afterend', `
+      <div id="pSwapCharSlotsWrap" class="swap-char-slots hidden">
+        <div class="lbl" style="flex-wrap:wrap;gap:6px;">
+          <span>Viggle 换人角色槽（角色 1 = 第一张角色图 <code>&lt;Picture 1&gt;</code>）</span>
+          <span style="display:inline-flex;gap:4px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm btn-blue" onclick="aiAnalyzeSwap('video', this)">AI 识别视频人物</button>
+            <button type="button" class="btn btn-sm" id="pSwapDetectCutsBtnViggle" onclick="detectSwapGuideCuts()">检测切镜</button>
+            <button type="button" class="btn btn-sm" onclick="addSwapCharSlot()">+ 添加角色槽</button>
+          </span>
+        </div>
+        <div class="sub" id="pSwapShotNoteViggle" style="margin:4px 0 2px;"></div>
+        <div class="ref-list" id="pSwapCharSlots"></div>
+        <div class="field-hint">左侧缩略图是要换上去的新角色图（引擎按图片 --ref 顺序编号为 &lt;Picture 1&gt;、&lt;Picture 2&gt;…）；右侧「替换谁」是原视频里被替换的那位人物。</div>
+        <div class="field-hint">点输入框或「人物 ▾」可选择识别到的人物；输入框始终可手动编辑。</div>
+      </div>`);
+  }
+  if (typeof document.addEventListener === 'function' && !globalThis._swapPickerDismissBound) {
+    globalThis._swapPickerDismissBound = true;
+    document.addEventListener('click', (e) => {
+      const picker = e?.target?.closest?.('details.swap-char-picker');
+      if (picker) {
+        if (e.target?.closest?.('summary')) {
+          document.querySelectorAll?.('details.swap-char-picker[open]')?.forEach?.(d => { if (d !== picker) d.open = false; });
+        }
+        return;
+      }
+      if (e?.target?.classList?.contains?.('swap-char-target')) return;
+      document.querySelectorAll?.('details.swap-char-picker[open]')?.forEach?.(d => { d.open = false; });
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e?.key === 'Escape') document.querySelectorAll?.('details.swap-char-picker[open]')?.forEach?.(d => { d.open = false; });
+    });
+  }
+  _swapApplyViggleLayout(state.swap.engine === 'viggle_swap');
+  syncSwapStyleLock();
+  renderSwapTargetSelects();
+  renderSwapCharSlots();
+}
+
+function isRemakeBlurIgnored(eng) {
+  return eng === 'viggle_swap' || eng === 'viggle_edit';
+}
+
+if (typeof document !== 'undefined') {
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', initSwapMultiRoleUi, { once: true });
+  } else {
+    initSwapMultiRoleUi();
+  }
+}
+
 function _vsApplySamplingPreset({ sampler, steps = 0, knots = '', shift = '', cfg = 1.0, stepCache = 'off', spark = 'auto', recipeId = '' }) {
   _vsSetElVal('pvSampler', sampler);
   _vsSetElVal('pvSteps', steps);
@@ -57,12 +134,15 @@ export function setSwapEngine(eng, opts = {}) {
   state.swap.engine = nextEng;
   const isRemake = nextEng === 'viggle_swap' || nextEng === 'viggle_edit';
   const isEdit = nextEng === 'viggle_edit';
+  const isViggleSwap = nextEng === 'viggle_swap';
 
   document.querySelectorAll('#bSwapEngineSeg .seg-item, #pSwapEngineSeg .seg-item').forEach(b => {
     b.classList.toggle('active', b.dataset.val === nextEng);
   });
   _vsToggleIds(['bSwapPinsRow', 'psPinsRow'], !isRemake);
-  _vsToggleIds(['bSwapExtraWrap', 'pSwapExtraWrap'], isEdit);
+  _vsToggleIds(['bSwapExtraWrap', 'pSwapExtraWrap'], isEdit || isViggleSwap);
+  _vsToggleIds(['pSwapCharSlotsWrap'], !isViggleSwap);
+  _swapApplyViggleLayout(isViggleSwap);
   _vsToggleIds(['bSwapRef2vaFields', 'bSwapBlurWrap', 'psRef2vaDescWrap', 'psSwapFlagsRow', 'psResetPromptBtn', 'bSwapWatchPromptBtn', 'psWatchPromptBtn', 'bSwapDetectCutsBtn', 'pSwapDetectCutsBtn'], isEdit);
   _vsToggleIds(['bSwapEditFields'], !isEdit);
   _vsToggleIds(['bSwapLoraWrap', 'bSwapOptsRow'], isEdit);
@@ -116,8 +196,10 @@ export function setSwapEngine(eng, opts = {}) {
 
   renderSwapDrops();
   renderSwapExtraList();
-  updateSwapPinsHint();
+  renderSwapTargetSelects();
+  syncSwapStyleLock();
   updateSwapCustomPreview();
+  updateSwapPinsHint();
   refreshCompatibilitySelects();
   _refreshChainedUpscaleUi('swap');
   if (!opts.silent) invokeAction('schedulePreview', true);
@@ -126,8 +208,10 @@ export function setSwapEngine(eng, opts = {}) {
 export function updateSwapPinsHint() {
   const clipDur = state.swap.durMode === 'preview_5s' ? 5.0 : (state.swap.vidMeta?.duration || 15.0);
   const estF = Math.max(1, Math.round(clipDur * 24));
-  const refCnt = Math.max(1, (state.swap.rolePath ? 1 : 0) + state.swap.extraRefs.length);
-  const msg = `当前片段约 ${estF} 帧 (0..${estF - 1}) · 参考图 ${refCnt} 张（可填帧号或 none,0，留空=不锚定）`;
+  const extraRefCnt = (state.swap.extraRefs || []).filter(x => String(x?.path || '').trim()).length;
+  const refCnt = Math.max(1, (state.swap.rolePath ? 1 : 0) + extraRefCnt);
+  const hasKf = state.swap.engine === 'viggle_swap' && (state.swap.extraRefs || []).some(x => ['keyframe_first', 'keyframe_mid'].includes(String(x?.role || '')));
+  const msg = hasKf ? `当前片段约 ${estF} 帧 (0..${estF - 1}) · 参考图 ${refCnt} 张（当前由关键帧参考槽自动生成 --pins；清空关键帧槽后可手动填写）` : `当前片段约 ${estF} 帧 (0..${estF - 1}) · 参考图 ${refCnt} 张（可填帧号或 none,0，留空=不锚定）`;
   ['bSwapPinsHint', 'psPinsHint'].forEach(id => {
     const el = document.getElementById(id);
     if (el) el.textContent = msg;
@@ -146,6 +230,14 @@ export function syncSwapField(field, val) {
     const [key, bId, pId] = _VS_SWAP_FIELD_MAP[field];
     state.swap[key] = val;
     _vsSetValPair(bId, pId, val);
+    if (field === 'target') {
+      const slotTarget = document.getElementById('pSwapSlot1Target');
+      if (slotTarget && document.activeElement !== slotTarget) slotTarget.value = String(state.swap.target || '');
+    }
+    if (field === 'role') {
+      const slotDesc = document.getElementById('pSwapSlot1Desc');
+      if (slotDesc && document.activeElement !== slotDesc) slotDesc.value = String(state.swap.roleDesc || '');
+    }
   } else if (field === 'turn') {
     state.swap.isTurnaround = !!val;
     _vsSetValPair('bSwapTurn', 'pSwapTurn', !!val, true);
@@ -172,6 +264,7 @@ export function syncSwapField(field, val) {
   } else if (field === 'customPrompt') {
     state.swap.customPrompt = String(val || '');
     ['bSwapEditPrompt', 'bSwapCustomPrompt', 'pSwapCustomPrompt'].forEach(id => { const el = document.getElementById(id); if (el && el.value !== state.swap.customPrompt) el.value = state.swap.customPrompt; });
+    updateSwapCustomPreview();
   } else if (field === 'sceneNote') {
     state.swap.sceneNote = String(val ?? '');
     ['bSwapSceneNote', 'pSwapSceneNote'].forEach(id => { const el = document.getElementById(id); if (el && el.value !== state.swap.sceneNote) el.value = state.swap.sceneNote; });
@@ -217,6 +310,19 @@ export function setSwapCharType(ct) {
 }
 
 export function updateSwapCustomPreview() {
+  if (state.swap.engine === 'viggle_swap') {
+    const stSel = document.getElementById('pSwapStyle');
+    if (stSel && (stSel.value !== 'h3_6section' || !stSel.disabled)) syncSwapStyleLock();
+  }
+  const labelEl = document.getElementById('psPromptLabel');
+  if (labelEl && state.swap.engine !== 'viggle_edit') {
+    const isViggleSwap = state.swap.engine === 'viggle_swap';
+    labelEl.textContent = (state.swap.customPrompt && isViggleSwap)
+      ? '最终换人提示词（已自定义：上方角色槽位改动不会自动改写此处，可点右侧「重置为自动拼接」）'
+      : (isViggleSwap
+          ? '最终换人提示词（留空 = 按上方角色槽位自动拼装 Viggle 官方六段式）'
+          : '最终换人提示词（可自定义微调）');
+  }
   // Only show hint placeholder when user has not hand-edited customPrompt
   if (state.swap.customPrompt) return;
   const el = document.getElementById('pSwapCustomPrompt');
@@ -244,7 +350,9 @@ export function clearSwapMask() {
 
 export function clearSwapRole() {
   state.swap.rolePath = ''; state.swap.roleUrl = ''; state.swap.roleThumbUrl = ''; state.swap.roleName = '';
+  invokeAction('syncSwapPinsForSlots');
   renderSwapDrops();
+  renderSwapCharSlots();
   renderSwapAiInputsSummary();
   updateSwapPinsHint();
   invokeAction('schedulePreview');
@@ -269,14 +377,36 @@ export function renderSwapDrops() {
   ['bSwapRoleDrop', 'pSwapRoleDrop'].forEach(id => { const el = document.getElementById(id); if (el) { el.innerHTML = rHtml; el.classList.toggle('filled', !!state.swap.roleUrl); } });
   ['bSwapVidDrop', 'pSwapVidDrop'].forEach(id => { const el = document.getElementById(id); if (el) { el.innerHTML = vHtml; el.classList.toggle('filled', !!state.swap.vidUrl); } });
   renderSwapAiInputsSummary();
+  renderSwapCharSlots();
   updateStepSummaries();
   invokeAction('bwRenderSwapGuideBanners');
 }
 
+function _autoAssignDetectedTargetsToSlots() {
+  const persons = Array.isArray(state.swap.detectedPersons) ? state.swap.detectedPersons : [];
+  if (!persons.length) return;
+  const used = new Set();
+  if (state.swap.target) used.add(String(state.swap.target).trim());
+  const refs = Array.isArray(state.swap.extraRefs) ? state.swap.extraRefs : [];
+  let cursor = 0;
+  refs.forEach(item => {
+    if (!item || !String(item.path || '').trim()) return;
+    if (item.role && item.role !== 'character') return; // never assign person targets to bg/prop/outfit
+    if (item.target) { used.add(String(item.target).trim()); return; }
+    while (cursor < persons.length && used.has(String(persons[cursor]?.desc || '').trim())) cursor++;
+    if (cursor < persons.length) {
+      item.target = String(persons[cursor].desc || '').trim();
+      used.add(item.target);
+      cursor++;
+    }
+  });
+}
+
 export async function aiAnalyzeSwap(kind, btn) {
   const i18n = _vsGetI18n();
-  const origTxt = btn ? i18n.sourceText(btn) : '';
-  if (btn) { btn.disabled = true; btn.textContent = '识别中...'; }
+  const btnEl = btn || _swapFindVisibleBtn(`aiAnalyzeSwap('${kind}'`);
+  const origTxt = btnEl ? i18n.sourceText(btnEl) : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '识别中...'; }
   try {
     const body = kind === 'role' ? { role_image: state.swap.rolePath } : { guide_video: state.swap.vidPath };
     if (kind === 'role' && !state.swap.rolePath) throw new Error('请先上传角色参考图');
@@ -286,42 +416,126 @@ export async function aiAnalyzeSwap(kind, btn) {
       syncSwapField('role', res.role_desc || '');
       if (res.char_type) setSwapCharType(res.char_type);
       syncSwapField('turn', !!res.is_turnaround);
+      renderSwapCharSlots(true);
+      invokeAction('updateCli');
       toast(res.crop_warning || 'AI 已识别角色外观');
     } else {
       syncSwapField('target', res.target_desc || '');
-      document.getElementById('bSwapShotNote').textContent = res.shot_note || '';
+      state.swap.detectedPersons = Array.isArray(res.persons) ? res.persons : [];
+      _autoAssignDetectedTargetsToSlots();
+      renderSwapTargetSelects();
+      renderSwapCharSlots(true);
+      const bSnEl = document.getElementById('bSwapShotNote');
+      if (bSnEl) bSnEl.textContent = res.shot_note || '';
       const pSn = document.getElementById('pSwapShotNote');
       if (pSn) pSn.textContent = res.shot_note || '';
+      const pSnV = document.getElementById('pSwapShotNoteViggle');
+      if (pSnV) pSnV.textContent = res.shot_note || '';
+      invokeAction('updateCli');
       toast(res.shot_note || 'AI 已分析原视频主体');
     }
   } catch (err) {
     toast(err.message);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = origTxt; }
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = origTxt; }
+  }
+}
+
+function _swapFindVisibleBtn(needle) {
+  return [...document.querySelectorAll('button')].find(b => (b.getAttribute('onclick') || '').includes(needle) && b.offsetParent !== null) || null;
+}
+
+export function addSwapCharSlot() {
+  if (!Array.isArray(state.swap.extraRefs)) state.swap.extraRefs = [];
+  if (state.swap.extraRefs.length >= 6) return toast('最多支持 6 张追加参考图');
+  state.swap.extraRefs.push({ path: '', url: '', thumbUrl: '', name: '', role: 'character', customRole: '', target: '', desc: '' });
+  invokeAction('syncSwapPinsForSlots');
+  renderSwapCharSlots();
+  renderSwapAiInputsSummary();
+  updateSwapPinsHint();
+  invokeAction('updateCli');
+}
+
+export function removeSwapCharSlot(idx) {
+  const i = Number(idx);
+  if (!Array.isArray(state.swap.extraRefs) || i < 0 || i >= state.swap.extraRefs.length) return;
+  state.swap.extraRefs.splice(i, 1);
+  invokeAction('syncSwapPinsForSlots');
+  renderSwapCharSlots();
+  renderSwapExtraList();
+  renderSwapAiInputsSummary();
+  updateSwapPinsHint();
+  invokeAction('updateCli');
+}
+
+export function syncSwapCharTarget(idx, val) {
+  const item = state.swap.extraRefs?.[Number(idx)];
+  if (!item) return;
+  item.target = String(val || '');
+  invokeAction('updateCli');
+}
+
+export function syncSwapCharDesc(idx, val) {
+  const item = state.swap.extraRefs?.[Number(idx)];
+  if (!item) return;
+  item.desc = String(val ?? '');
+  invokeAction('updateCli');
+}
+
+export async function aiAnalyzeSwapSlot(idx, btn) {
+  const item = state.swap.extraRefs?.[Number(idx)];
+  if (!item || !item.path) return toast('请先上传角色参考图');
+  const i18n = _vsGetI18n();
+  const btnEl = btn || _swapFindVisibleBtn(`aiAnalyzeSwapSlot(${Number(idx)},`);
+  const orig = btnEl ? i18n.sourceText(btnEl) : '';
+  if (btnEl) { btnEl.disabled = true; btnEl.textContent = '识别中...'; }
+  try {
+    const res = await callApiJson('/api/analyze-media', {
+      method: 'POST',
+      body: JSON.stringify({ role_image: item.path }),
+    });
+    item.desc = res.role_desc || '';
+    renderSwapCharSlots(true);
+    renderSwapAiInputsSummary();
+    invokeAction('updateCli');
+    toast(res.crop_warning || 'AI 已识别角色外观');
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    if (btnEl) { btnEl.disabled = false; btnEl.textContent = orig; }
   }
 }
 
 export async function aiPolishSwap(btn) {
   const i18n = _vsGetI18n();
   const isEdit = state.swap.engine === 'viggle_edit';
-  const raw = isEdit ? (state.swap.customPrompt || '') : (state.swap.customPrompt || state.swap.roleDesc || '');
+  const isViggleSwap = state.swap.engine === 'viggle_swap';
+  // In Viggle auto-assembly (empty customPrompt), pass a non-empty slot draft so polish uses slot mapping.
+  const slotDraft = isViggleSwap ? (state.swap.roleDesc || (state.swap.rolePath ? 'character from <Picture 1>' : '')) : '';
+  const raw = isEdit ? (state.swap.customPrompt || '') : (state.swap.customPrompt || slotDraft || state.swap.roleDesc || '');
   if (!raw.trim()) return toast(isEdit ? '请输入视频编辑指令' : '请先输入或识别新角色特征');
-  const orig = i18n.sourceText(btn);
-  btn.disabled = true; btn.textContent = '扩写中...';
+  const orig = btn ? i18n.sourceText(btn) : '';
+  if (btn) { btn.disabled = true; btn.textContent = '扩写中...'; }
   try {
+    const swapExtras = (state.swap.extraRefs || []).filter(x => String(x?.path || '').trim());
+    const isViggleSwap = state.swap.engine === 'viggle_swap';
     const res = await callApiJson('/api/polish-prompt', {
       method: 'POST',
       body: JSON.stringify({
         mode: isEdit ? 'viggle_edit' : 'swap',
         raw_text: raw,
         target_desc: state.swap.target,
+        role_desc: state.swap.roleDesc || '',
         char_type: state.swap.charType,
-        prompt_style: document.getElementById('pSwapStyle').value,
+        prompt_style: isViggleSwap ? 'h3_6section' : document.getElementById('pSwapStyle').value,
         is_turnaround: state.swap.isTurnaround,
         keep_bg: document.getElementById('psKeepBg').checked,
-        blur_mode: (isEdit && mode !== 'pro') ? 'none' : (state.swap.blurMode || 'none'),
-        extra_ref_count: state.swap.extraRefs.length,
-        extra_ref_roles: resolveSwapExtraRoles(),
+        blur_mode: (isRemakeBlurIgnored(state.swap.engine) || (isEdit && mode !== 'pro')) ? 'none' : (state.swap.blurMode || 'none'),
+        extra_ref_count: swapExtras.length,
+        extra_ref_roles: resolveSwapExtraRoles(swapExtras),
+        extra_ref_targets: swapExtras.map(x => String(x.target || '')),
+        extra_ref_descs: swapExtras.map(x => String(x.desc || '')),
+        swap_engine: state.swap.engine || 'ref2va',
         swap_scene_note: String(state.swap.sceneNote || '')
       })
     });
@@ -333,7 +547,7 @@ export async function aiPolishSwap(btn) {
       toast(isEdit ? 'AI 已生成完整视频编辑指令' : 'AI 已生成完整换人提示词');
     }
   } catch (err) { toast(err.message); }
-  finally { btn.disabled = false; btn.textContent = orig; }
+  finally { if (btn) { btn.disabled = false; btn.textContent = orig; } }
 }
 
 export async function aiWatchSwapPrompt(btn) {
@@ -348,32 +562,57 @@ export async function aiWatchSwapPrompt(btn) {
   const orig = btnEl ? (typeof i18n?.sourceText === 'function' ? i18n.sourceText(btnEl) : btnEl.textContent) : '';
   if (btnEl) { btnEl.disabled = true; btnEl.textContent = '看片写词中...'; }
   try {
-    const promptStyle = mode === 'pro' ? (document.getElementById('pSwapStyle')?.value || 'h3_6section') : 'h3_6section';
+    const promptStyle = state.swap.engine === 'viggle_swap' ? 'h3_6section' : (mode === 'pro' ? (document.getElementById('pSwapStyle')?.value || 'h3_6section') : 'h3_6section');
     const keepBgEl = document.getElementById('psKeepBg');
     const keepBg = mode === 'pro' && keepBgEl ? !!keepBgEl.checked : true;
     const audioMode = document.getElementById('psAudio')?.value || 'auto';
     const seconds = state.swap.durMode === 'preview_5s' ? 5.0 : Number(state.swap.vidMeta?.duration || 0);
+    const swapExtras = (state.swap.extraRefs || []).filter(x => String(x?.path || '').trim());
+    const isViggleSwap = state.swap.engine === 'viggle_swap';
     const res = await callApiJson('/api/swap/watch-prompt', {
       method: 'POST',
       body: JSON.stringify({
         role_image: state.swap.rolePath,
         guide_video: state.swap.vidPath,
-        extra_images: (state.swap.extraRefs || []).map(x => x.path),
-        extra_ref_roles: resolveSwapExtraRoles(),
+        extra_images: swapExtras.map(x => x.path),
+        extra_ref_roles: resolveSwapExtraRoles(swapExtras),
+        extra_ref_targets: swapExtras.map(x => String(x.target || '')),
+        extra_ref_descs: swapExtras.map(x => String(x.desc || '')),
         swap_scene_note: String(state.swap.sceneNote || ''),
         prompt_style: promptStyle,
         swap_engine: state.swap.engine || 'ref2va',
         keep_bg: keepBg,
-        keep_audio: audioMode !== 'mute',
-        blur_mode: state.swap.blurMode || 'none',
+        keep_audio: audioMode === 'auto' || audioMode === 'forced',
+        blur_mode: isRemakeBlurIgnored(state.swap.engine) ? 'none' : (state.swap.blurMode || 'none'),
         seconds,
-        notes: state.swap.target || ''
+        // Do NOT lock old state.swap.target here: a stale target from a previous video must
+        // not override fresh video analysis (origin/main only passed notes). Explicit per-slot
+        // targets are still sent via extra_ref_targets and remain fixed on the backend.
+        target_desc: '',
+        notes: ''
       })
     });
     const meta = res.meta || {};
     if (meta.char_type) setSwapCharType(meta.char_type);
     if (typeof meta.is_turnaround === 'boolean') syncSwapField('turn', meta.is_turnaround);
     if (meta.target_desc) syncSwapField('target', meta.target_desc);
+    if (Array.isArray(meta.character_targets)) {
+      meta.character_targets.forEach(ct => {
+        if (!ct || !ct.target) return;
+        if (Number(ct.pic) === 1) {
+          if (document.activeElement?.id !== 'pSwapSlot1Target') syncSwapField('target', String(ct.target));
+          return;
+        }
+        const extraIdx = Number.isInteger(ct.extra_index) ? ct.extra_index : Number(ct.pic) - 2;
+        if (extraIdx >= 0 && extraIdx < swapExtras.length) {
+          const obj = swapExtras[extraIdx];
+          // Guard against slots deleted/reordered while the LLM request was in flight.
+          if ((state.swap.extraRefs || []).indexOf(obj) >= 0 && (!obj.role || obj.role === 'character')) obj.target = String(ct.target);
+        }
+      });
+      renderSwapCharSlots(true);
+      renderSwapAiInputsSummary();
+    }
     syncSwapField('customPrompt', res.prompt || '');
     captureDraftPrompt('swap', res.prompt || '');
     const warnCnt = Array.isArray(res.lint_warnings) ? res.lint_warnings.length : 0;
@@ -394,7 +633,7 @@ export async function aiWatchSwapPrompt(btn) {
 
 export async function detectSwapGuideCuts() {
   if (!state.swap.vidPath) { toast('请先上传原动作视频'); return; }
-  const btns = ['bSwapDetectCutsBtn', 'pSwapDetectCutsBtn'].map(id => document.getElementById(id)).filter(Boolean);
+  const btns = ['bSwapDetectCutsBtn', 'pSwapDetectCutsBtn', 'pSwapDetectCutsBtnViggle'].map(id => document.getElementById(id)).filter(Boolean);
   const i18n = _vsGetI18n();
   const orig = btns.map(b => (typeof i18n?.sourceText === 'function' ? i18n.sourceText(b) : b.textContent));
   btns.forEach(b => { b.disabled = true; b.textContent = '检测中...'; });
@@ -411,8 +650,10 @@ export async function detectSwapGuideCuts() {
       : `未检测到硬切 · 单镜连续 (${res.duration || 0}s)`;
     const bSn = document.getElementById('bSwapShotNote');
     const pSn = document.getElementById('pSwapShotNote');
+    const pSnV = document.getElementById('pSwapShotNoteViggle');
     if (bSn) bSn.textContent = note;
     if (pSn) pSn.textContent = note;
+    if (pSnV) pSnV.textContent = note;
     invokeAction('bwRenderSwapGuideBanners');
     toast(note);
   } catch (err) {
@@ -423,6 +664,10 @@ export async function detectSwapGuideCuts() {
 }
 
 export function fillSwapTemplate() {
+  if ((state.swap.engine || 'ref2va') === 'viggle_swap') {
+    invokeAction('fillViggleSixSectionSkeleton');
+    return;
+  }
   if ((state.swap.engine || 'ref2va') === 'viggle_edit') {
     syncSwapField('customPrompt', 'Remove the background pedestrians in <Video 1> while preserving the camera motion, street lighting, and main subject unchanged.');
     return;
@@ -1544,6 +1789,7 @@ export function fillVidTemplate() {
 
 registerActions({
   setSwapEngine, updateSwapPinsHint, syncSwapField, setSwapCharType, updateSwapCustomPreview, resetSwapCustomPrompt, clearSwapMask, clearSwapRole, renderSwapDrops, renderSwapExtraList, renderSwapExtras, syncSwapExtraRole, resolveSwapExtraRoles, renderSwapAiInputsSummary,
+  renderSwapTargetSelects, syncSwapStyleLock, renderSwapCharSlots, addSwapCharSlot, removeSwapCharSlot, syncSwapCharTarget, syncSwapCharDesc, aiAnalyzeSwapSlot,
   aiAnalyzeSwap, aiPolishSwap, aiWatchSwapPrompt, detectSwapGuideCuts, fillSwapTemplate, updateVidRefmodVisibility, syncExtendField, clearVidExtend, clearVidDub, syncShotsFollowFirst,
   syncShotsSplitExport, _findSameFamilyLoraForRole, setShotsMode, setVidSubmode, alignSamplingForLora, onVideoCkptChange, onSwapCkptChange, onVideoDwdChange, markProCustom,
   computeSchedulerKnots, onSchedulerPresetChange, onShiftInput, onStepsInput, onKnotsInput, onCfgInput, onSamplerChange, onStepCacheChange, enforceManualFoolproofing,

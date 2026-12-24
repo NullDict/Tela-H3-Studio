@@ -935,10 +935,10 @@ def get_cached_doctor(models_dir: str = "", max_age: float = 8.0, device: int | 
     now = time.monotonic()
     with doc_lock:
         if (
-            doc_cache["data"] is not None
-            and doc_cache["models_dir"] == models_dir
-            and doc_cache["device"] == dev
-            and (now - doc_cache["ts"]) <= max_age
+            doc_cache.get("data") is not None
+            and doc_cache.get("models_dir") == models_dir
+            and doc_cache.get("device") == dev
+            and (now - float(doc_cache.get("ts") or 0.0)) <= max_age
         ):
             return dict(doc_cache["data"])
     doc = app_attr("run_tela_doctor", run_tela_doctor)(models_dir, device=dev)
@@ -1095,7 +1095,7 @@ def _probe_tela_cli_capabilities() -> dict[str, bool]:
     except OSError:
         return defaults
     with caps_lock:
-        if caps_cache["sig"] == sig and isinstance(caps_cache["caps"], dict):
+        if caps_cache.get("sig") == sig and isinstance(caps_cache.get("caps"), dict):
             return dict(caps_cache["caps"])
     if not app_attr("check_cublas_installed", check_cublas_installed)():
         return defaults

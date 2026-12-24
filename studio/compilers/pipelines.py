@@ -25,6 +25,7 @@ from studio.compilers.media_grid import (
     compute_window_for_beats,
     count_h3_windows,
     count_prompt_window_beats,
+    estimate_tela_single_pass_gb,
     infer_ckpt_precision,
     infer_ckpt_role,
     infer_lora_family,
@@ -2753,6 +2754,36 @@ def compile_swap_plan(
         vplan["use_window"] = False
     wf = int(vplan["window_frames"])
     wo = int(vplan["window_overlap"])
+    is_unlimited_sw = (
+        str(cfg.get("vram_budget_mode") or "").strip().lower() == "unlimited"
+        or str(vplan.get("vram_budget_mode") or "").strip().lower() == "unlimited"
+    )
+    eff_cli_budget_sw = app_attr("resolve_effective_vram_budget_gb", resolve_effective_vram_budget_gb)(
+        vram_gb,
+        policy,
+        "" if is_unlimited_sw else vplan.get("vram_budget", ""),
+        skip_auto_cap=is_unlimited_sw,
+    )
+    est_tela_sp_sw = estimate_tela_single_pass_gb((tw * th) / 1_000_000.0, frames, total_ref_imgs, True)
+    engine_auto_window_sw = bool(
+        is_remake
+        and not use_window
+        and not dp_active_sw
+        and frames > 141
+        and (
+            bool(vplan.get("stream_floor_tight"))
+            or (eff_cli_budget_sw > 0 and est_tela_sp_sw > eff_cli_budget_sw + 0.1)
+        )
+    )
+    if engine_auto_window_sw:
+        _add_conflict(
+            conflicts,
+            cid="remake_engine_auto_window",
+            layer="L5",
+            severity="warn",
+            hard=False,
+            message="当前片段较长且显存预算偏紧，引擎运行时将自动切分时间窗；多角色换人跨窗易出现身份或服装漂移，建议先用 5 秒试片、按镜头切段或降低分辨率。",
+        )
     valid_w_blend, w_blend_err = _parse_window_blend(req.window_blend)
     eff_swap_sampler = "euler" if is_remake else _resolve_effective_sampler(req.sampler, final_lora, "", final_ckpt, bool(valid_knots))
     # Hard engine mutexes (pack.cpp): windowed MultiDiffusion rejects keyframe-until
@@ -2992,10 +3023,6 @@ def compile_swap_plan(
             fix_patch={"spark_reblock_reuse": "on"},
         )
 
-    is_unlimited_sw = (
-        str(cfg.get("vram_budget_mode") or "").strip().lower() == "unlimited"
-        or str(vplan.get("vram_budget_mode") or "").strip().lower() == "unlimited"
-    )
     flags = app_attr("select_quant_and_lora_flags", select_quant_and_lora_flags)(
         final_ckpt,
         final_lora,
@@ -3447,6 +3474,7 @@ def compile_swap_plan(
             "frames": frames,
             "cfg": eff_cfg,
             "use_window": use_window,
+            "engine_auto_window": engine_auto_window_sw,
             "window_frames": wf,
             "window_overlap": wo,
             "vram_budget": vplan["vram_budget"],

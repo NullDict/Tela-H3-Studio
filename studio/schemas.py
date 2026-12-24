@@ -309,7 +309,11 @@ class PolishPromptReq(MigratedModel):
     seconds: float = 5.0
     window_beats: int = 1
     extra_ref_roles: list[str] = Field(default_factory=list)
+    extra_ref_targets: list[str] = Field(default_factory=list)
+    extra_ref_descs: list[str] = Field(default_factory=list)
+    swap_engine: str = ""
     swap_scene_note: str = ""
+    role_desc: str = ""
 
 
 class SwapWatchReq(MigratedModel):
@@ -317,6 +321,8 @@ class SwapWatchReq(MigratedModel):
     guide_video: str = ""
     extra_images: list[str] = []
     extra_ref_roles: list[str] = Field(default_factory=list)
+    extra_ref_targets: list[str] = Field(default_factory=list)
+    extra_ref_descs: list[str] = Field(default_factory=list)
     prompt_style: str = "h3_6section"
     swap_engine: str = "ref2va"
     keep_bg: bool = True
@@ -324,6 +330,7 @@ class SwapWatchReq(MigratedModel):
     blur_mode: str = "none"
     seconds: float = 0.0
     notes: str = ""
+    target_desc: str = ""
     swap_scene_note: str = ""
 
 
@@ -426,6 +433,8 @@ class SwapGenReq(VideoSwapSharedMixin):
     role_image: str = ""
     extra_ref_images: list[str] = []
     extra_ref_roles: list[str] = Field(default_factory=list)
+    extra_ref_targets: list[str] = Field(default_factory=list)
+    extra_ref_descs: list[str] = Field(default_factory=list)
     guide_video: str
     role_desc: str = ""
     target_desc: str = ""

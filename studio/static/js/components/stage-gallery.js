@@ -1227,11 +1227,19 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
   state.swap.vidPath = p.guide_video || '';
   state.swap.vidName = _shotBaseName(p.guide_video);
   state.swap.vidUrl = _restoreUploadUrl(p.guide_video);
-  if (p.guide_video !== prevGuide) state.swap.vidMeta = null;
-  const rawExtra = Array.isArray(p.extra_ref_images) ? p.extra_ref_images.filter(Boolean) : [];
+  if (p.guide_video !== prevGuide) {
+    state.swap.vidMeta = null;
+    state.swap.detectedPersons = [];
+    invokeAction('renderSwapTargetSelects');
+  }
+  const rawExtraAll = Array.isArray(p.extra_ref_images) ? p.extra_ref_images : [];
+  const keepIdx = rawExtraAll.map((rp, idx) => (String(rp || '').trim() ? idx : -1)).filter(i => i >= 0);
   const rawRoles = Array.isArray(p.extra_ref_roles) ? p.extra_ref_roles : [];
-  const knownRoles = new Set(['outfit', 'prop', 'bg', 'symbol', 'face', 'other']);
-  state.swap.extraRefs = rawExtra.map((rp, idx) => {
+  const rawTargets = Array.isArray(p.extra_ref_targets) ? p.extra_ref_targets : [];
+  const rawDescs = Array.isArray(p.extra_ref_descs) ? p.extra_ref_descs : [];
+  const knownRoles = new Set(['outfit', 'prop', 'bg', 'symbol', 'face', 'character', 'other']);
+  state.swap.extraRefs = keepIdx.map(idx => {
+    const rp = rawExtraAll[idx];
     const parsed = _parseRefItemModifiers(rp);
     const cleanPath = parsed.path;
     const r = String(rawRoles[idx] || 'outfit').trim() || 'outfit';
@@ -1246,6 +1254,8 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
       customRole: isKnown ? '' : r,
       sizeMode: parsed.sizeMode,
       promptOnly: parsed.promptOnly,
+      target: String(rawTargets[idx] || ''),
+      desc: String(rawDescs[idx] || ''),
     };
   }).filter(it => it.path);
   state.swap.maskPath = p.ref_mask || '';
@@ -1274,7 +1284,19 @@ export function applyMetaParamsToWorkspace(kind, rawParams) {
   if (p.start_sec != null) syncSwapField('start', p.start_sec);
   if (p.is_turnaround != null) syncSwapField('turn', !!p.is_turnaround);
   if (p.char_type) setSwapCharType(p.char_type);
-  _sgSetIfOpt('pSwapStyle', p.prompt_style || 'concise', 'concise');
+  const histStyle = String(p.prompt_style || 'concise');
+  if (state.swap.engine === 'viggle_swap') {
+    // Viggle tasks almost always record `h3_6section` because of the lock — do NOT overwrite the user's
+    // pre-Viggle choice unless the history explicitly stores a non-Viggle style for another engine.
+    if (histStyle && histStyle !== 'h3_6section') {
+      invokeAction('syncSwapStyleLock', { rememberValue: histStyle });
+    } else {
+      invokeAction('syncSwapStyleLock');
+    }
+  } else {
+    _sgSetIfOpt('pSwapStyle', histStyle, 'concise');
+    invokeAction('syncSwapStyleLock');
+  }
   if (p.keep_bg != null) document.getElementById('psKeepBg').checked = !!p.keep_bg;
   syncSwapField('blur', p.blur_mode || 'none');
   _sgSetIfOpt('psAudio', p.audio_mode || 'auto', 'auto');

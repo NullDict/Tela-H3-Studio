@@ -627,8 +627,9 @@ class H3PromptSkillTests(unittest.TestCase):
             self.assertIn("Replace the background in <Video 1> with <Picture 4>.", w_prompt)
             self.assertIn("crimson embroidered silk jacket", w_prompt)
             self.assertIn("glowing jade sword held in the right hand", w_prompt)
-            self.assertIn("<Picture 2> (outfit, clothing, and wearable styling details for <Subject 1>): reference_preserved", w_prompt)
-            self.assertIn("<Picture 3> (handheld or interactive prop/object details): reference_preserved", w_prompt)
+            # Official H3 retention_analysis level for non-subject aux refs is `reference` (not `reference_preserved`).
+            self.assertIn("<Picture 2> (outfit, clothing, and wearable styling details for <Subject 1>): reference -", w_prompt)
+            self.assertIn("<Picture 3> (handheld or interactive prop/object details): reference -", w_prompt)
 
 
 if __name__ == "__main__":

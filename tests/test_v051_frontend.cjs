@@ -1805,3 +1805,344 @@ test('v0.5.8 hotfix: main.js imports preset-workshop-io.js and universal importe
 
 
 
+
+test('Viggle multi-character slots label exact <Picture N> mapping and never expose 651 mode', () => {
+  const { ctx, doc } = createFrontendEnv();
+  ctx.mode = 'pro';
+  ctx.task = 'swap';
+  ctx.state.swap.engine = 'ref2va';
+  ctx.state.swap.extraRefs = [];
+  ctx.state.swap.detectedPersons = [
+    { id: 1, desc: 'man in red' },
+    { id: 2, desc: 'woman in blue' },
+  ];
+  ctx.initSwapMultiRoleUi();
+  const winSel = doc.getElementById('psWinMode');
+  assert.equal(Array.from(winSel.options).some(o => o.value === 'viggle651'), false, '651 mode must be removed');
+  const targetRow = doc.createElement('div');
+  targetRow.className = 'g2';
+  const targetCell = doc.createElement('div');
+  targetCell.appendChild(doc.getElementById('pSwapTarget'));
+  targetRow.appendChild(targetCell);
+
+  ctx.setSwapEngine('viggle_swap');
+  assert.equal(doc.getElementById('pSwapCharSlotsWrap').classList.contains('hidden'), false);
+  assert.equal(doc.getElementById('pSwapRoleDrop').classList.contains('hidden'), true);
+  assert.equal(targetRow.classList.contains('hidden'), true, 'legacy duplicate target/roleDesc row must be hidden in Viggle');
+
+  ctx.addSwapCharSlot();
+  const slot = ctx.state.swap.extraRefs[0];
+  assert.equal(slot.role, 'character');
+  slot.path = '/uploads/woman.png';
+  slot.name = 'woman.png';
+  slot.target = 'woman in blue';
+  slot.desc = 'princess';
+  ctx.state.swap.rolePath = '/uploads/role1.png';
+  ctx.renderSwapCharSlots();
+  const slotsHtml = doc.getElementById('pSwapCharSlots').innerHTML;
+  assert.ok(slotsHtml.includes('角色 1（新角色图） · &lt;Picture 1&gt;'));
+  assert.ok(slotsHtml.includes('追加角色 · &lt;Picture 2&gt;'));
+  assert.ok(slotsHtml.includes('pSwapSlot1Target'));
+  assert.ok(slotsHtml.includes('swapCharSlot:0'));
+  assert.ok(slotsHtml.includes('pickSwapCharTarget'));
+
+  // Non-character extra must not occupy a Subject target and is marked auxiliary.
+  slot.role = 'bg';
+  ctx.renderSwapCharSlots();
+  assert.ok(doc.getElementById('pSwapCharSlots').innerHTML.includes('辅助图（非角色） · &lt;Picture 2&gt;'));
+
+  // If role 1 has no image, the first uploaded extra becomes <Picture 1>.
+  slot.role = 'character';
+  ctx.state.swap.rolePath = '';
+  ctx.renderSwapCharSlots();
+  assert.ok(doc.getElementById('pSwapCharSlots').innerHTML.includes('追加角色 · &lt;Picture 1&gt;'));
+
+  ctx.pickSwapCharTarget('1', 'woman in blue', null);
+  assert.equal(ctx.state.swap.target, 'woman in blue');
+
+  ctx.state.swap.rolePath = '/uploads/role1.png';
+  ctx.state.swap.vidPath = '/uploads/guide.mp4';
+  ctx.state.swap.pins = '';
+  ctx.state.swap.prompt_style = 'concise';
+  const payload = ctx.buildSwapPayload(true);
+  assert.equal('swap_long_video_mode' in payload, false);
+  assert.equal(payload.prompt_style, 'h3_6section');
+  assert.deepEqual(Array.from(payload.extra_ref_images), ['/uploads/woman.png']);
+  assert.deepEqual(Array.from(payload.extra_ref_roles), ['character']);
+  assert.deepEqual(Array.from(payload.extra_ref_targets), ['woman in blue']);
+
+  ctx.removeSwapCharSlot(0);
+  assert.deepEqual(Array.from(ctx.buildSwapPayload(true).extra_ref_images), []);
+
+  ctx.setSwapEngine('ref2va');
+  assert.equal(doc.getElementById('pSwapCharSlotsWrap').classList.contains('hidden'), true);
+  assert.equal(doc.getElementById('pSwapRoleDrop').classList.contains('hidden'), false);
+});
+
+test('Viggle swap locks prompt style selector to h3_6section and restores on Ref2VA', () => {
+  const { ctx, doc } = createFrontendEnv();
+  ctx.mode = 'pro';
+  ctx.task = 'swap';
+  const sel = doc.getElementById('pSwapStyle');
+  if (!sel.parentElement) {
+    const wrap = doc.createElement('div');
+    wrap.appendChild(sel);
+  }
+  sel.value = 'concise';
+  sel.disabled = false;
+  ctx.state.swap.engine = 'ref2va';
+  ctx.setSwapEngine('ref2va');
+  assert.equal(sel.disabled, false);
+  assert.equal(sel.value, 'concise');
+
+  ctx.setSwapEngine('viggle_swap');
+  assert.equal(sel.disabled, true);
+  assert.equal(sel.value, 'h3_6section');
+  assert.ok(doc.getElementById('pSwapStyleLockHint'), 'lock hint must be rendered');
+
+  // Even if external code (history replay) tries to set concise and fires update, payload stays h3_6section.
+  sel.value = 'concise';
+  ctx.updateSwapCustomPreview();
+  assert.equal(sel.value, 'h3_6section');
+  assert.equal(sel.disabled, true);
+
+  ctx.setSwapEngine('ref2va');
+  assert.equal(sel.disabled, false);
+  assert.equal(sel.value, 'concise');
+});
+
+test('Viggle character-slot upload handlers update state and keep upload controls visible', () => {
+  const { ctx, doc } = createFrontendEnv();
+  ctx.mode = 'pro';
+  ctx.task = 'swap';
+  ctx.state.swap.engine = 'viggle_swap';
+  ctx.state.swap.extraRefs = [];
+  ctx.state.swap.rolePath = '';
+  ctx.addSwapCharSlot();
+
+  ctx.applyUploadedFile('swapCharSlot:0', {
+    path: '/uploads/extra.png',
+    url: '/uploads/extra.png',
+    thumb_url: '/api/thumb?src=%2Foutputs%2Fuploads%2Fextra.png&w=360',
+    orig_name: 'extra.png',
+  });
+  assert.equal(ctx.state.swap.extraRefs[0].path, '/uploads/extra.png');
+  assert.ok(doc.getElementById('pSwapCharSlots').innerHTML.includes('swapCharSlot:0'));
+  assert.ok(doc.getElementById('pSwapCharSlots').innerHTML.includes('更换'));
+
+  ctx.applyUploadedFile('swapRole', {
+    path: '/uploads/role.png',
+    url: '/uploads/role.png',
+    thumb_url: '/api/thumb?src=%2Foutputs%2Fuploads%2Frole.png&w=360',
+    orig_name: 'role.png',
+  });
+  assert.equal(ctx.state.swap.rolePath, '/uploads/role.png');
+  const html = doc.getElementById('pSwapCharSlots').innerHTML;
+  assert.ok(html.includes('swapRole'));
+  assert.ok(html.includes('pSwapSlot1Target'));
+});
+
+test('Viggle AI analyze buttons enter and leave their busy state', async () => {
+  const { ctx, doc } = createFrontendEnv();
+  ctx.state.swap.engine = 'viggle_swap';
+  ctx.state.swap.rolePath = '/uploads/role.png';
+  ctx.state.swap.vidPath = '/uploads/guide.mp4';
+  ctx.state.swap.extraRefs = [{ path: '/uploads/extra.png', url: '/uploads/extra.png', name: 'extra.png', role: 'character' }];
+
+  let release;
+  ctx.fetch = () => new Promise((resolve) => { release = resolve; });
+  const videoBtn = doc.createElement('button');
+  videoBtn.textContent = 'AI 识别';
+  const videoTask = ctx.aiAnalyzeSwap('video', videoBtn);
+  assert.equal(videoBtn.disabled, true);
+  assert.equal(videoBtn.textContent, '识别中...');
+  release({ ok: true, json: async () => ({ ok: true, persons: [{ id: 1, desc: 'man in red' }], target_desc: 'man in red', shot_note: 'ok' }) });
+  await videoTask;
+  assert.equal(videoBtn.disabled, false);
+  assert.equal(videoBtn.textContent, 'AI 识别');
+  assert.equal(ctx.state.swap.detectedPersons.length, 1);
+
+  const slotBtn = doc.createElement('button');
+  slotBtn.textContent = 'AI 识别';
+  const slotTask = ctx.aiAnalyzeSwapSlot(0, slotBtn);
+  assert.equal(slotBtn.disabled, true);
+  assert.equal(slotBtn.textContent, '识别中...');
+  release({ ok: true, json: async () => ({ ok: true, role_desc: 'princess in a golden gown', char_type: 'realistic' }) });
+  await slotTask;
+  assert.equal(ctx.state.swap.extraRefs[0].desc, 'princess in a golden gown');
+  assert.equal(slotBtn.disabled, false);
+  assert.equal(slotBtn.textContent, 'AI 识别');
+});
+
+test('Viggle maintainer audit fixes: watch backfill skips empty slots, Ref2VA ignores character roles, style lock history', async () => {
+  const { ctx, doc } = createFrontendEnv();
+  ctx.mode = 'pro';
+  ctx.task = 'swap';
+  ctx.state.swap.engine = 'viggle_swap';
+  ctx.state.swap.rolePath = '/uploads/role1.png';
+  ctx.state.swap.vidPath = '/uploads/guide.mp4';
+  ctx.initSwapMultiRoleUi();
+
+  // Empty placeholder slot at index 0 must NOT absorb Picture 2's target.
+  ctx.state.swap.extraRefs = [
+    { path: '', role: 'character', target: '' },
+    { path: '/uploads/princess.png', role: 'character', target: '' },
+    { path: '/uploads/bg.png', role: 'bg', target: '' },
+  ];
+  const watchCalls = [];
+  ctx.fetch = async (url, opts = {}) => {
+    if (String(url).includes('watch-prompt')) {
+      watchCalls.push(JSON.parse(opts.body));
+      return {
+        ok: true,
+        json: async () => ({
+          ok: true,
+          prompt: 'subject_definitions:\n<Subject 1> from <Picture 1>.\n\nsummary:\nx\n\nretention_analysis:\ny\n\ndetailed_description:\n[Shot 1] z\n\noverall_soundscape:\na\n\nnon_diegetic_music:\nN/A',
+          meta: {
+            target_desc: 'man in red coat',
+            character_targets: [
+              { pic: 1, target: 'man in red coat', extra_index: null },
+              { pic: 2, target: 'woman in blue coat', extra_index: 0 },
+            ],
+          },
+        }),
+      };
+    }
+    return { ok: true, json: async () => ({ ok: true, items: [] }) };
+  };
+  await ctx.aiWatchSwapPrompt(doc.createElement('button'));
+  assert.equal(ctx.state.swap.target, 'man in red coat');
+  assert.equal(ctx.state.swap.extraRefs[0].target, '', 'empty placeholder must stay untouched');
+  assert.equal(ctx.state.swap.extraRefs[1].target, 'woman in blue coat', 'uploaded extra becomes <Picture 2>');
+  assert.equal(ctx.state.swap.extraRefs[2].target, '');
+  // Request payload must carry target_desc and NOT misuse notes as target.
+  const lastReq = watchCalls[0];
+  assert.ok('target_desc' in lastReq);
+  assert.equal(lastReq.notes, '');
+  assert.equal(lastReq.blur_mode, 'none');
+
+  // Leftover character roles must be normalized to 'other' outside Viggle.
+  ctx.setSwapEngine('ref2va');
+  const roles = ctx.resolveSwapExtraRoles([{ path: '/x.png', role: 'character' }]);
+  assert.deepEqual(Array.from(roles), ['other']);
+  const p = ctx.buildSwapPayload(true);
+  assert.equal(p.prompt_style, ctx.document.getElementById('pSwapStyle').value);
+  assert.ok(Array.from(p.extra_ref_roles).every(r => r !== 'character'));
+
+  // Changing guide video clears detected persons.
+  ctx.state.swap.detectedPersons = [{ id: 1, desc: 'old person' }];
+  ctx.applyUploadedFile('swapVid', { path: '/uploads/new.mp4', url: '/uploads/new.mp4', orig_name: 'new.mp4' });
+  assert.equal(ctx.state.swap.detectedPersons.length, 0);
+
+  // History replay while already in Viggle: a Viggle task storing h3_6section must NOT clobber user's concise.
+  ctx.state.swap.engine = 'viggle_swap';
+  const stSel = doc.getElementById('pSwapStyle');
+  stSel.value = 'concise';
+  stSel.disabled = false;
+  stSel.dataset.preViggleValue = '';
+  ctx.syncSwapStyleLock();
+  assert.equal(stSel.value, 'h3_6section');
+  ctx.applyMetaParamsToWorkspace('swap', { prompt_style: 'h3_6section', swap_engine: 'viggle_swap', guide_video: '/uploads/new.mp4' });
+  assert.equal(stSel.value, 'h3_6section');
+  ctx.setSwapEngine('ref2va');
+  assert.equal(stSel.value, 'concise', 'pre-Viggle concise must survive Viggle history replay');
+});
+
+test('Viggle v10 round-2 fixes: duplicate UI hidden, safe pins, silent audio payload, expandStep no fling', async () => {
+  const { ctx, doc } = createFrontendEnv();
+  ctx.mode = 'pro';
+  ctx.task = 'swap';
+
+  // 1) Legacy duplicate row (both target & roleDesc) hidden in Viggle and restored in Ref2VA.
+  const legacyRow = doc.createElement('div');
+  legacyRow.className = 'g2';
+  const c1 = doc.createElement('div'), c2 = doc.createElement('div');
+  c1.appendChild(doc.getElementById('pSwapTarget'));
+  c2.appendChild(doc.getElementById('pSwapRoleDesc'));
+  legacyRow.appendChild(c1); legacyRow.appendChild(c2);
+  ctx.setSwapEngine('viggle_swap');
+  assert.equal(legacyRow.classList.contains('hidden'), true);
+  ctx.setSwapEngine('ref2va');
+  assert.equal(legacyRow.classList.contains('hidden'), false);
+
+  // 2) Pins count mismatches never leak into payload (prevents hidden hard block).
+  ctx.setSwapEngine('viggle_swap');
+  ctx.state.swap.rolePath = '/uploads/r1.png';
+  ctx.state.swap.extraRefs = [{ path: '/uploads/r2.png', role: 'character' }];
+  ctx.state.swap.pins = '0'; // stale 1-pin from blended-frame preset while 2 images exist
+  const body = ctx.buildSwapPayload(true);
+  assert.equal(body.pins, '', 'stale mismatched pins must be dropped at payload level');
+
+  // 3) Card layout: remove button lives in .scc-head (top right), not floating in a wrap row.
+  ctx.renderSwapCharSlots();
+  const html = doc.getElementById('pSwapCharSlots').innerHTML;
+  assert.ok(html.includes('scc-head-ctrls') && html.includes('scc-del-btn'), 'delete button must be anchored in card header controls');
+
+  // 4) expandStep(doScroll=false) compensates viewport offset when earlier accordion cards collapse.
+  const box = doc.getElementById('p-swap');
+  const card1 = doc.getElementById('ps-2'), card4 = doc.getElementById('ps-4');
+  card1.className = 'card'; card4.className = 'card collapsed';
+  card1.classList._set.add('card'); card4.classList._set.add('card');
+  let top4 = 900, scrollY = 400, scrolledBy = [];
+  card1.getBoundingClientRect = () => ({ top: 80 });
+  card4.getBoundingClientRect = () => ({ top: top4 });
+  card1.querySelector = () => null;
+  card4.querySelector = () => null;
+  card4.scrollIntoView = () => {};
+  box.children = [card1, card4]; card1.parentNode = card1.parentElement = box; card4.parentNode = card4.parentElement = box;
+  // Simulate card1 collapsing inside the classList.toggle loop: card4 jumps up by 700px.
+  const origToggle1 = card1.classList.toggle;
+  card1.classList.toggle = (cls, on) => {
+    const r = origToggle1.call(card1.classList, cls, on);
+    if (cls === 'collapsed' && on && card1.classList.contains('collapsed') && top4 === 900) top4 = 200;
+    return r;
+  };
+  const win = ctx.window;
+  Object.defineProperty(win, 'scrollY', { get: () => scrollY, configurable: true });
+  win.scrollBy = (o) => { scrollY += (o?.top || 0); scrolledBy.push(o?.top); top4 -= (o?.top || 0); };
+  win.scrollTo = (x, y) => { scrollY = y; top4 = 200 + (400 - scrollY); };
+  ctx.expandStep('ps-4', false);
+  assert.equal(scrolledBy[0], -700, 'scrollBy must compensate the 700px upward layout jump');
+  assert.equal(top4, 900, 'card header must stay at its exact original viewport Y');
+});
+
+test('Viggle v13: keyframe reference slots and auxiliary text descriptions', async () => {
+  const { ctx, doc } = createFrontendEnv();
+  ctx.mode = 'pro';
+  ctx.task = 'swap';
+  ctx.setSwapEngine('viggle_swap');
+  ctx.state.swap.rolePath = '/uploads/r1.png';
+  ctx.state.swap.extraRefs = [
+    { path: '/uploads/kf.png', url: '', name: 'kf_mid.png', role: 'keyframe_mid', frame: '12', desc: 'painted frame at 12 with two characters' },
+    { path: '/uploads/outfit.png', url: '', name: 'outfit.png', role: 'outfit', desc: 'red embroidered jacket' },
+  ];
+  ctx.renderSwapCharSlots();
+  const html = doc.getElementById('pSwapCharSlots').innerHTML;
+  assert.ok(html.includes('关键帧参考（中间帧）'), 'keyframe role option/label must be shown');
+  assert.ok(html.includes('syncSwapCharFrame(0'), 'keyframe frame input must be wired');
+  assert.ok(html.includes('内容描述：'), 'auxiliary slots must allow a text description');
+  assert.ok(html.includes('red embroidered jacket'), 'auxiliary description value must be rendered');
+  ctx.syncSwapPinsForSlots();
+  assert.equal(ctx.state.swap.pins, 'none,12,none');
+  const body = ctx.buildSwapPayload(true);
+  assert.deepEqual(body.extra_ref_roles, ['keyframe_mid', 'outfit']);
+  assert.equal(body.pins, 'none,12,none');
+  assert.ok(body.extra_ref_descs.includes('red embroidered jacket'));
+});
+
+test('Viggle v14: keyframe slots and manual --pins stay in sync', async () => {
+  const { ctx, doc } = createFrontendEnv();
+  ctx.mode = 'pro';
+  ctx.task = 'swap';
+  ctx.setSwapEngine('viggle_swap');
+  ctx.state.swap.rolePath = '/uploads/r1.png';
+  ctx.state.swap.extraRefs = [{ path: '/uploads/kf.png', name: 'kf.png', role: 'keyframe_mid', frame: '12', desc: 'kf' }];
+  ctx.renderSwapCharSlots();
+  assert.equal(ctx.state.swap.pins, 'none,12');
+  assert.equal(doc.getElementById('psPins').readOnly, true);
+  ctx.updateSwapPinsHint();
+  assert.ok(doc.getElementById('psPinsHint').textContent.includes('关键帧参考槽自动生成'));
+  ctx.setSwapEngine('ref2va');
+  assert.equal(ctx.state.swap.pins, '', 'switching back to Ref2VA must clear auto keyframe pins');
+  assert.equal(doc.getElementById('psPins').readOnly, false);
+});

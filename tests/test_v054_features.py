@@ -637,6 +637,37 @@ class CommunityFixesTests(unittest.TestCase):
             self.assertIn("-filter_complex_script", seen_ff9[0])
             self.assertIn("-/filter_complex", seen_ff9[1])
 
+    def test_video_recognition_frames_include_first_grid_last(self):
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td) / "outputs"
+            out_dir.mkdir()
+            vid = Path(td) / "sample.mp4"
+            vid.write_bytes(b"MP4")
+            cmds: list[list[str]] = []
+
+            def _fake_sub(cmd, **kw):
+                cmds.append(list(cmd))
+                Path(cmd[-1]).write_bytes(b"\xff\xd8\xff\xd9")
+                return type("Proc", (), {"returncode": 0, "stderr": b""})()
+
+            with (
+                patch.object(studio_app, "OUTPUT_DIR", out_dir),
+                patch.object(studio_app, "find_tool", return_value="ffmpeg"),
+                patch.object(studio_app, "probe_media_file", return_value={"width": 1920, "height": 1080, "duration": 20.0}),
+                patch.object(comfy_llm, "_frame_label_font", return_value=""),
+                patch.object(studio_app.subprocess, "run", side_effect=_fake_sub),
+            ):
+                uris = comfy_llm._video_frames_to_data_uri(vid, include_edges=True)
+
+            self.assertIsInstance(uris, list)
+            self.assertEqual(len(uris), 3)
+            for uri in uris:
+                self.assertTrue(uri.startswith("data:image/jpeg;base64,"))
+            self.assertEqual(len(cmds), 3)
+            self.assertEqual(cmds[1][cmds[1].index("-ss") + 1], "0.000")
+            self.assertIn("reverse,", " ".join(cmds[2]))
+            self.assertEqual(cmds[2][cmds[2].index("-ss") + 1], "19.500")
+
     def test_issue_66_multiref_with_first_last_frame(self):
         with tempfile.TemporaryDirectory() as td:
             mdir = Path(td) / "models"

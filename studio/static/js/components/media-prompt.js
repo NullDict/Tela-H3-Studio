@@ -388,6 +388,8 @@ export function applyUploadedFile(target, d) {
     if (state.swap.engine !== 'viggle_edit' && appStatus?.llm_enabled && appStatus?.config?.llm_auto_analyze) invokeAction('aiAnalyzeSwap', 'role');
   } else if (target === 'swapVid') {
     state.swap.vidPath = d.path; state.swap.vidUrl = d.url; state.swap.vidThumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360); state.swap.vidName = d.orig_name; state.swap.vidMeta = d.meta;
+    state.swap.detectedPersons = [];
+    invokeAction('renderSwapTargetSelects');
     const vDur = Number(d.meta?.duration || 0);
     if (vDur > 0) {
       if (vDur <= 5.5) invokeAction('syncSwapField', 'start', 0);
@@ -406,13 +408,31 @@ export function applyUploadedFile(target, d) {
         url: d.url,
         thumbUrl: d.thumb_url || buildThumbUrl(d.url, '', 360),
         name: d.orig_name,
-        role: 'outfit',
+        role: state.swap.engine === 'viggle_swap' ? 'character' : 'outfit',
         customRole: '',
+        target: '',
+        desc: '',
       });
     } else {
       toast('最多支持 6 张追加参考图');
     }
     renderSwapExtras();
+  } else if (target.startsWith('swapCharSlot:')) {
+    const slotIdx = Number(target.split(':')[1]);
+    const item = state.swap.extraRefs?.[slotIdx];
+    if (item) {
+      item.path = d.path;
+      item.url = d.url;
+      item.thumbUrl = d.thumb_url || buildThumbUrl(d.url, '', 360);
+      item.name = d.orig_name;
+      if (!item.role) item.role = 'character';
+      invokeAction('renderSwapCharSlots');
+      renderSwapAiInputsSummary();
+      invokeAction('updateSwapCustomPreview');
+      invokeAction('updateSwapPinsHint');
+      invokeAction('updateCli');
+      if (appStatus?.llm_enabled && appStatus?.config?.llm_auto_analyze) invokeAction('aiAnalyzeSwapSlot', slotIdx);
+    }
   } else if (target === 'swapMask') {
     state.swap.maskPath = d.path; state.swap.maskName = d.orig_name;
     document.getElementById('psMaskBtn').textContent = d.orig_name;
@@ -1306,6 +1326,9 @@ export const SWAP_EXTRA_ROLES = [
   { val: 'bg', label: '背景环境', en: 'background environment' },
   { val: 'symbol', label: '符号元素', en: 'symbol or badge detail' },
   { val: 'face', label: '角色补充', en: 'supplemental character angle' },
+  { val: 'character', label: '角色参考 (Viggle)', en: 'replacement character reference' },
+  { val: 'keyframe_first', label: '关键帧参考（首帧）', en: 'painted keyframe reference at the first frame' },
+  { val: 'keyframe_mid', label: '关键帧参考（中间帧）', en: 'painted keyframe reference at an intermediate frame' },
   { val: 'other', label: '通用补充', en: 'supplementary visual detail' },
   { val: 'custom', label: '自定义...', en: 'custom detail' },
 ];
@@ -1320,22 +1343,40 @@ export function resolveSwapExtraRoles(refs = state.swap.extraRefs) {
   return (Array.isArray(refs) ? refs : []).map(item => {
     const role = String(item?.role || 'outfit').trim() || 'outfit';
     if (role === 'custom') return String(item?.customRole || '').trim() || 'other';
+    // `character` is Viggle-specific; never leak leftover character roles into Ref2VA / Viggle Edit payloads.
+    if ((role === 'character' || role === 'keyframe_first' || role === 'keyframe_mid') && state.swap.engine !== 'viggle_swap') return 'other';
     return role;
   });
 }
 
 export function renderSwapAiInputsSummary() {
-  const chips = [
-    `<span class="swap-ai-chip"><strong class="mono">&lt;Picture 1&gt;</strong> <span data-i18n-skip>${esc(state.swap.roleName || '未上传')}</span></span>`,
-    `<span class="swap-ai-chip"><strong class="mono">&lt;Video 1&gt;</strong> <span data-i18n-skip>${esc(state.swap.vidName || '未上传')}</span></span>`,
-  ];
-  (state.swap.extraRefs || []).forEach((x, idx) => {
-    chips.push(`<span class="swap-ai-chip"><strong class="mono">&lt;Picture ${idx + 2}&gt;</strong> <span>${esc(_swapExtraRoleLabel(x))}</span></span>`);
-  });
+  const chips = [];
+  if (state.swap.engine === 'viggle_swap') {
+    let picNum = 1;
+    if (state.swap.rolePath) {
+      const lbl = state.swap.target ? `替换目标：${state.swap.target}` : (state.swap.roleName || '角色 1 新角色图');
+      chips.push(`<span class="swap-ai-chip"><strong class="mono">&lt;Picture ${picNum++}&gt;</strong> <span data-i18n-skip>${esc(lbl)}</span></span>`);
+    }
+    (state.swap.extraRefs || []).forEach(x => {
+      if (!x || !x.path) return;
+      const isChar = !x.role || x.role === 'character';
+      const label = isChar ? (x.target ? `替换目标：${x.target}` : '新角色参考图') : _swapExtraRoleLabel(x);
+      chips.push(`<span class="swap-ai-chip"><strong class="mono">&lt;Picture ${picNum++}&gt;</strong> <span data-i18n-skip>${esc(label)}</span></span>`);
+    });
+    chips.push(`<span class="swap-ai-chip"><strong class="mono">&lt;Video 1&gt;</strong> <span data-i18n-skip>${esc(state.swap.vidName || '未上传')}</span></span>`);
+  } else {
+    chips.push(
+      `<span class="swap-ai-chip"><strong class="mono">&lt;Picture 1&gt;</strong> <span data-i18n-skip>${esc(state.swap.roleName || '未上传')}</span></span>`,
+      `<span class="swap-ai-chip"><strong class="mono">&lt;Video 1&gt;</strong> <span data-i18n-skip>${esc(state.swap.vidName || '未上传')}</span></span>`,
+    );
+    (state.swap.extraRefs || []).forEach((x, idx) => {
+      chips.push(`<span class="swap-ai-chip"><strong class="mono">&lt;Picture ${idx + 2}&gt;</strong> <span>${esc(_swapExtraRoleLabel(x))}</span></span>`);
+    });
+  }
   if ((state.swap.sceneNote || '').trim()) {
     chips.push(`<span class="swap-ai-chip"><span>场景</span>: <span data-i18n-skip>${esc(state.swap.sceneNote.trim().slice(0, 26))}</span></span>`);
   }
-  const cnt = (state.swap.rolePath ? 1 : 0) + (state.swap.vidPath ? 1 : 0) + (state.swap.extraRefs?.length || 0);
+  const cnt = (state.swap.rolePath ? 1 : 0) + (state.swap.vidPath ? 1 : 0) + (state.swap.extraRefs || []).filter(x => x?.path).length;
   const html = chips.join('');
   ['bSwapAiInputsSummary', 'pSwapAiInputsSummary'].forEach(id => {
     const el = document.getElementById(id);
@@ -1372,10 +1413,12 @@ export function syncSwapExtraRole(idx, field, val) {
 export function renderSwapExtras() {
   const isRemake = state.swap.engine === 'viggle_swap' || state.swap.engine === 'viggle_edit';
   const len = state.swap.extraRefs.length;
-  const html = state.swap.extraRefs.map((x, i) => {
-    const roleVal = String(x.role || 'outfit');
+  const html = state.swap.extraRefs.map((x, i) => ({ x, i })).filter(({ x }) => !!String(x?.path || '').trim()).map(({ x, i }) => {
+    const isVig = state.swap.engine === 'viggle_swap';
+    const roleVal = (!isVig && String(x.role || '') === 'character') ? 'other' : String(x.role || 'outfit');
     const isCustom = roleVal === 'custom';
-    const roleOpts = SWAP_EXTRA_ROLES.map(r => `<option value="${r.val}"${r.val === roleVal ? ' selected' : ''}>${r.label}</option>`).join('');
+    const visibleRoles = isVig ? SWAP_EXTRA_ROLES : SWAP_EXTRA_ROLES.filter(r => r.val !== 'character');
+    const roleOpts = visibleRoles.map(r => `<option value="${r.val}"${r.val === roleVal ? ' selected' : ''}>${r.label}</option>`).join('');
     return `
     <div class="ref-chip" draggable="true" data-ref-group="swapExtra" data-ref-idx="${i}" title="可拖动调整参考顺序" style="flex-wrap:wrap;gap:6px;">
       <div style="display:flex;align-items:center;gap:8px;min-width:0;flex:1;">
@@ -1398,6 +1441,7 @@ export function renderSwapExtras() {
     if (el) el.innerHTML = html;
   });
   attachRefReorderHandlers(['bSwapExtraList', 'pSwapExtraList'], 'swapExtra');
+  invokeAction('renderSwapCharSlots');
   renderSwapAiInputsSummary();
   invokeAction('updateSwapPinsHint');
   updateStepSummaries();
@@ -1405,6 +1449,238 @@ export function renderSwapExtras() {
 
 export function renderSwapExtraList() {
   return renderSwapExtras();
+}
+
+function _mpEnsurePersonDatalist() {
+  if (document.getElementById('swapPersonList')) return;
+  if (typeof document.createElement !== 'function') return;
+  const dl = document.createElement('datalist');
+  dl.id = 'swapPersonList';
+  const host = document.body || document.documentElement;
+  if (host && typeof host.appendChild === 'function') host.appendChild(dl);
+}
+
+function _swapPersonDescs() {
+  const persons = Array.isArray(state.swap.detectedPersons) ? state.swap.detectedPersons : [];
+  const seen = new Set();
+  const out = [];
+  persons.forEach(p => {
+    const desc = String(p?.desc || '').trim();
+    if (desc && !seen.has(desc)) {
+      seen.add(desc);
+      out.push(desc);
+    }
+  });
+  return out;
+}
+
+export function syncSwapStyleLock(opts = {}) {
+  const stSel = document.getElementById('pSwapStyle');
+  if (!stSel) return;
+  const isViggleSwap = state.swap.engine === 'viggle_swap';
+  const parent = stSel.parentElement || stSel.parentNode;
+  let hint = document.getElementById('pSwapStyleLockHint');
+  if (isViggleSwap) {
+    if (stSel.dataset) {
+      if (opts.rememberValue !== undefined) {
+        stSel.dataset.preViggleValue = String(opts.rememberValue || 'concise');
+      } else if (!stSel.dataset.preViggleValue && stSel.value !== 'h3_6section') {
+        stSel.dataset.preViggleValue = stSel.value || 'concise';
+      }
+    }
+    stSel.value = 'h3_6section';
+    stSel.disabled = true;
+    stSel.title = 'Viggle Remake 官方要求六段式提示词，已锁定为 H3 六段式强锁结构';
+    if (!hint && typeof document.createElement === 'function') {
+      hint = document.createElement('div');
+      hint.className = 'field-hint';
+      hint.id = 'pSwapStyleLockHint';
+      hint.textContent = 'Viggle Remake 官方要求六段式提示词，此选项已锁定（切回 Ref2VA 可自由切换）';
+      if (typeof stSel.insertAdjacentElement === 'function') stSel.insertAdjacentElement('afterend', hint);
+      else if (parent && typeof parent.appendChild === 'function') parent.appendChild(hint);
+      else if (document.body && typeof document.body.appendChild === 'function') document.body.appendChild(hint);
+    } else if (hint) {
+      hint.classList?.remove('hidden');
+    }
+  } else {
+    stSel.disabled = false;
+    stSel.title = '';
+    if (hint) hint.remove?.();
+    if (stSel.dataset && stSel.dataset.preViggleValue) {
+      stSel.value = stSel.dataset.preViggleValue;
+      delete stSel.dataset.preViggleValue;
+    }
+  }
+}
+
+export function renderSwapTargetSelects() {
+  _mpEnsurePersonDatalist();
+  const dl = document.getElementById('swapPersonList');
+  if (dl) dl.innerHTML = _swapPersonDescs().map(desc => `<option value="${esc(desc)}"></option>`).join('');
+  // Only attach datalist candidates to professional-mode target input (beginner UI stays origin/main untouched).
+  ['pSwapTarget'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el && typeof el.setAttribute === 'function') el.setAttribute('list', 'swapPersonList');
+  });
+}
+
+function _swapCharPickerHtml(opts) {
+  const current = String(opts.target || '').trim();
+  const persons = _swapPersonDescs();
+  const options = persons.map(desc => {
+    const cls = desc === current ? ' is-current' : '';
+    return `<button type="button" class="swap-char-option${cls}" role="option" onclick="pickSwapCharTarget('${esc(opts.slotKey)}', ${esc(JSON.stringify(desc))}, this)">${esc(desc)}</button>`;
+  }).join('');
+  const body = options || '<div class="swap-char-empty">还没有识别到人物。先点上方「AI 识别视频人物」，或直接在输入框里填写。</div>';
+  return `
+    <details class="swap-char-picker">
+      <summary title="从识别到的人物中选择">人物 ▾</summary>
+      <div class="swap-char-menu" role="listbox" aria-label="原视频人物候选">
+        ${body}
+        <button type="button" class="swap-char-option swap-char-option-clear" onclick="pickSwapCharTarget('${esc(opts.slotKey)}', '', this)">留空（不指定人物）</button>
+      </div>
+    </details>`;
+}
+
+export function openSwapCharPicker(input) {
+  const chip = input?.closest?.('.ref-chip');
+  const picker = chip?.querySelector?.('details.swap-char-picker');
+  if (!picker) return;
+  if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+    document.querySelectorAll('details.swap-char-picker[open]').forEach(d => { if (d !== picker) d.open = false; });
+  }
+  picker.open = true;
+}
+
+export function pickSwapCharTarget(slotKey, value, btn) {
+  const val = String(value ?? '');
+  const chip = btn?.closest?.('.ref-chip');
+  const input = chip?.querySelector?.('.swap-char-target');
+  const picker = btn?.closest?.('details.swap-char-picker');
+  if (input) input.value = val;
+  const key = String(slotKey);
+  if (key === '1') invokeAction('syncSwapField', 'target', val);
+  else invokeAction('syncSwapCharTarget', Number(key) - 2, val);
+  if (picker) picker.open = false;
+}
+
+function _swapCharSlotHtml(opts) {
+  const targetId = opts.targetId ? ` id="${esc(opts.targetId)}"` : '';
+  const descId = opts.descId ? ` id="${esc(opts.descId)}"` : '';
+  const imgSrc = opts.thumbThumbUrl || buildThumbUrl(opts.thumbUrl, '', 360) || opts.thumbUrl;
+  const thumb = opts.hasPath
+    ? `<img loading="lazy" src="${esc(imgSrc)}" data-fallback-src="${esc(opts.thumbUrl)}" data-nm="${esc(opts.name || '')}" onerror="onThumbImgError(this)" style="cursor:pointer;width:100%;height:100%;object-fit:cover;" />`
+    : `<span class="swatch" style="background:#334155;font-size:20px;">+</span>`;
+  const tPlaceholder = opts.targetPlaceholder || '选择或输入原视频里被替换的人';
+  const isChar = !opts.targetDisabled;
+  const descLabel = isChar ? '新角色外观：' : (opts.descLabel || '内容描述：');
+  const descPlaceholder = isChar ? '新角色外观特征（可选，如服装颜色款式、发型发色）' : '描述这张参考图的内容（可选，会写入提示词）';
+  return `
+    <div class="ref-chip swap-char-card" data-swap-char-slot="${esc(opts.slotKey)}" data-orig-index="${opts.origIndex ?? -1}">
+      <div class="scc-head">
+        <div class="scc-thumb-group">
+          <div class="drop swap-char-thumb" onclick="pickFile('${esc(opts.uploadTarget)}')" title="点击上传或更换这张参考图" style="padding:0;border-radius:8px;overflow:hidden;">
+            ${thumb}
+          </div>
+          <div class="scc-meta">
+            <span class="badge b-blue mono">${esc(opts.label)}</span>
+            ${opts.hasPath ? `<span class="scc-filename" title="${esc(opts.name || '')}">${esc(opts.name || '')}</span>` : ''}
+          </div>
+        </div>
+        <div class="scc-head-ctrls">
+          ${opts.orderHtml || ''}
+          ${opts.roleSelectHtml || ''}
+          <button type="button" class="btn btn-sm scc-icon-btn" onclick="pickFile('${esc(opts.uploadTarget)}')" title="${opts.hasPath ? '更换这张参考图' : '上传角色参考图'}">${opts.hasPath ? '换图' : '上传图'}</button>
+          ${opts.removeBtn || ''}
+        </div>
+      </div>
+      <div class="scc-row">
+        <span class="scc-lbl">替换谁：</span>
+        ${isChar
+          ? `<input type="text" class="swap-char-target"${targetId} value="${esc(opts.target || '')}" placeholder="${esc(tPlaceholder)}" autocomplete="off" oninput="${opts.targetOnInput}" onclick="openSwapCharPicker(this)" />${_swapCharPickerHtml(opts)}`
+          : `<span class="scc-aux-note">非角色辅助参考图，不参与人物替换匹配</span>`}
+      </div>
+      ${opts.frameHtml || ''}
+      <div class="scc-row">
+        <span class="scc-lbl">${descLabel}</span>
+        <input type="text" class="ref-role-custom"${descId} value="${esc(opts.desc || '')}" placeholder="${descPlaceholder}" oninput="${opts.descOnInput}" />
+        <button type="button" class="btn btn-sm btn-blue" onclick="${opts.aiOnClick}">AI 识别这张图</button>
+      </div>
+    </div>`;
+}
+
+export function renderSwapCharSlots(preserveFocus = false) {
+  const host = document.getElementById('pSwapCharSlots');
+  if (!host) return;
+  if (state.swap.engine !== 'viggle_swap') {
+    host.innerHTML = '';
+    invokeAction('syncSwapPinsForSlots');
+    return;
+  }
+  const act = (typeof document !== 'undefined') ? document.activeElement : null;
+  const focusMeta = (preserveFocus && act && host.contains?.(act))
+    ? { slot: act.closest?.('[data-orig-index]')?.getAttribute('data-orig-index'), cls: act.classList?.contains('swap-char-target') ? 'swap-char-target' : 'ref-role-custom', val: act.value }
+    : null;
+  const refs = Array.isArray(state.swap.extraRefs) ? state.swap.extraRefs : [];
+  const role1HasImg = !!String(state.swap.rolePath || '').trim();
+  let nextPic = 1;
+  const role1Pic = role1HasImg ? nextPic++ : null;
+  const extraPics = refs.map(x => (x && String(x.path || '').trim()) ? nextPic++ : null);
+  // Sort display by engine Picture order? No: keep stable slot array order for editing, badge shows exact <Picture N>.
+  const rows = [
+    _swapCharSlotHtml({
+      slotKey: '1', origIndex: -1,
+      label: role1HasImg ? `角色 1（新角色图） · <Picture ${role1Pic}>` : '角色 1（新角色图，未上传）',
+      hasPath: role1HasImg, thumbUrl: state.swap.roleUrl, thumbThumbUrl: state.swap.roleThumbUrl, name: state.swap.roleName,
+      target: state.swap.target || '', desc: state.swap.roleDesc || '',
+      targetId: 'pSwapSlot1Target', descId: 'pSwapSlot1Desc', uploadTarget: 'swapRole',
+      targetOnInput: "syncSwapField('target', this.value)", descOnInput: "syncSwapField('role', this.value)",
+      aiOnClick: "aiAnalyzeSwap('role', this)",
+      removeBtn: role1HasImg ? '<button type="button" class="btn btn-sm scc-del-btn" onclick="clearSwapRole()" title="清空角色 1 图片">清空</button>' : '',
+    }),
+    ...refs.map((x, idx) => {
+      const r = String(x.role || 'character');
+      const isChar = r === 'character' || !r;
+      const isKeyframe = r === 'keyframe_first' || r === 'keyframe_mid';
+      const slotTitle = isChar
+        ? (extraPics[idx] ? `追加角色 · <Picture ${extraPics[idx]}>` : `追加角色 ${idx + 1} · 未上传（不占编号）`)
+        : (isKeyframe
+          ? `${r === 'keyframe_first' ? '关键帧参考（首帧）' : '关键帧参考（中间帧）'} · ${extraPics[idx] ? `<Picture ${extraPics[idx]}>` : '未上传'}`
+          : `辅助图（非角色） · ${extraPics[idx] ? `<Picture ${extraPics[idx]}>` : '未上传'}`);
+      const frameHtml = isKeyframe
+        ? `<div class="scc-row"><span class="scc-lbl">帧号：</span><input type="number" class="mono" style="width:120px;" min="0" value="${esc(x.frame ?? (r === 'keyframe_first' ? '0' : ''))}" ${r === 'keyframe_first' ? 'readonly' : ''} placeholder="${r === 'keyframe_first' ? '首帧固定第 0 帧' : '中间帧（填帧号，0 起）'}" oninput="syncSwapCharFrame(${idx}, this.value)" /></div>`
+        : '';
+      const ordHtml = `<span class="scc-order-btns" style="display:inline-flex;gap:2px;"><button type="button" class="btn btn-sm scc-icon-btn" ${idx === 0 ? 'disabled' : ''} onclick="moveSwapCharSlot(${idx}, -1)" title="前移（调整 <Picture> 顺序）">↑</button><button type="button" class="btn btn-sm scc-icon-btn" ${idx === refs.length - 1 ? 'disabled' : ''} onclick="moveSwapCharSlot(${idx}, 1)" title="后移">↓</button></span>`;
+      return _swapCharSlotHtml({
+        slotKey: String(idx + 2), origIndex: idx,
+        label: slotTitle, hasPath: !!x.path, thumbUrl: x.url, thumbThumbUrl: x.thumbUrl, name: x.name,
+        target: x.target || '', desc: x.desc || '',
+        targetPlaceholder: '选择或输入原视频里被替换的人', targetDisabled: !isChar,
+        frameHtml,
+        descLabel: isKeyframe ? '关键帧描述：' : '内容描述：',
+        uploadTarget: `swapCharSlot:${idx}`,
+        targetOnInput: `syncSwapCharTarget(${idx}, this.value)`, descOnInput: `syncSwapCharDesc(${idx}, this.value)`,
+        aiOnClick: `aiAnalyzeSwapSlot(${idx}, this)`,
+        removeBtn: `<button type="button" class="btn btn-sm scc-icon-btn scc-del-btn" onclick="removeSwapCharSlot(${idx})" title="删除此槽位">×</button>`,
+        orderHtml: ordHtml,
+        roleSelectHtml: `<select class="scc-role-sel" onchange="syncSwapExtraRole(${idx}, 'role', this.value); syncSwapPinsForSlots()" title="图片用途">${
+          SWAP_EXTRA_ROLES.filter(o => o.val !== 'custom').map(o => `<option value="${esc(o.val)}"${o.val === (r || 'character') ? ' selected' : ''}>${esc(o.label)}</option>`).join('')
+        }</select>`,
+      });
+    }),
+  ];
+  host.innerHTML = rows.join('');
+  if (focusMeta && focusMeta.slot !== undefined) {
+    const card = [...host.querySelectorAll('[data-orig-index]')].find(c => c.getAttribute('data-orig-index') === String(focusMeta.slot));
+    const inp = card?.querySelector?.('.' + focusMeta.cls);
+    if (inp) {
+      inp.value = focusMeta.val;
+      inp.focus();
+      const len = String(inp.value || '').length;
+      if (inp.setSelectionRange) inp.setSelectionRange(len, len);
+    }
+  }
+  invokeAction('syncSwapPinsForSlots');
 }
 
 export function buildSwapTemplateText({ style, target, role, subjectLead, resolvedRoles, sceneNote, keepBg, keepAudio }) {
@@ -1515,6 +1791,8 @@ registerActions({
   submitBuildRefmod,
   resolveSwapExtraRoles,
   renderSwapAiInputsSummary,
+  openSwapCharPicker,
+  pickSwapCharTarget,
   syncSwapExtraRole,
   renderSwapExtras,
   renderSwapExtraList,

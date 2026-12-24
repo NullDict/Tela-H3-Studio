@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import base64
 import json
 import logging
@@ -87,6 +88,9 @@ SWAP_EXTRA_REF_ROLE_DESCRIPTIONS: dict[str, str] = {
     "symbol": "graphic symbol, emblem, logo, or visual motif element",
     "face": "supplementary facial/hair identity angle for <Subject 1>",
     "other": "supplementary outfit/prop/scene details for <Subject 1>",
+    "character": "replacement character reference for another performer",
+    "keyframe_first": "painted keyframe reference for the first frame",
+    "keyframe_mid": "painted keyframe reference for an intermediate frame",
 }
 
 
@@ -99,6 +103,47 @@ def describe_extra_ref_role(role: str) -> str:
     if key in SWAP_EXTRA_REF_ROLE_DESCRIPTIONS:
         return SWAP_EXTRA_REF_ROLE_DESCRIPTIONS[key]
     return f"supplementary reference ({cleaned[:80]})"
+
+
+_PERSON_CUE_RE = re.compile(
+    r"^(man|woman|boy|girl|person|guy|lady|child|kid|performer|dancer|actor|actress|male|female)\b",
+    re.I,
+)
+
+
+_TARGET_POSITION_FACING_OR_RULE = (
+    "FACING DEFINITION (use visible eyes, not guesswork): for a two-eyed creature, front-facing means both eyes are visible at the same time, "
+    "side-facing means only one eye is visible (the eyes are not both visible at the same time), and back-facing means zero eyes are visible. "
+    "For a creature with a different eye count, front-facing means all eyes are visible, side-facing means some but not all eyes are visible, "
+    "and back-facing means zero eyes are visible. "
+    "Choose front-facing only when the eye rule is satisfied; otherwise use side-facing or back-facing as defined. "
+    "When a person's screen position or visible side changes across the video, list the observed position+facing pairs with 'or' "
+    "(e.g., 'center front-facing or left side-facing') rather than separate position and side lists. "
+    "Combine position and facing as a paired cue and keep each person's pair distinct from every other person's pair; "
+    "when two people share a position or side, separate them with outfit, hair and build cues. "
+    "Use 'or' only when the video actually shows the change; keep the stable outfit, hair and build cues that identify the person."
+)
+
+
+def format_swap_target_phrase(raw: str, *, blurred: bool = False) -> str:
+    """Formats a source-performer description for prompt text.
+
+    Handles both comma-separated cues (``man, short hair, red jacket`` ->
+    ``the man with short hair and red jacket``) and natural phrases returned by the
+    salience-ordered analyzer (``the man in the red jacket on the left``).
+    """
+    text = " ".join(str(raw or "").replace("\r", " ").replace("\n", " ").split()).strip()
+    text = re.sub(r"^(the|a|an)\s+", "", text, flags=re.I).strip()
+    if not text:
+        return "the blurred person" if blurred else "the main person"
+    if "," in text:
+        parts = [p.strip() for p in text.split(",") if p.strip()]
+        if len(parts) >= 2 and _PERSON_CUE_RE.match(parts[0]) and " with " not in parts[0].lower():
+            rest = parts[1:]
+            tail = rest[0] if len(rest) == 1 else ", ".join(rest[:-1]) + " and " + rest[-1]
+            phrase = f"the {parts[0]} with {tail}"
+            return f"the blurred {phrase[4:]}" if blurred else phrase
+    return f"the blurred {text}" if blurred else f"the {text}"
 
 
 def format_extra_ref_roles_prompt(
@@ -114,9 +159,35 @@ def format_extra_ref_roles_prompt(
     ]
 
 
-def _extract_bg_pic_indices(extra_roles: list[str] | tuple[str, ...] | None) -> list[int]:
-    """Returns 1-based `<Picture K>` indices (starting at 2) whose role is `bg`."""
-    return [idx + 2 for idx, r in enumerate(extra_roles or []) if str(r or "").strip().lower() == "bg"]
+def _extract_bg_pic_indices(
+    extra_roles: list[str] | tuple[str, ...] | None,
+    *,
+    include_role1: bool = True,
+) -> list[int]:
+    """Returns 1-based `<Picture K>` indices whose role is `bg` (`2..N` when role 1 image exists)."""
+    base = 2 if include_role1 else 1
+    return [idx + base for idx, r in enumerate(extra_roles or []) if str(r or "").strip().lower() == "bg"]
+
+
+def _character_pic_indices(
+    pic_count: int,
+    extra_roles: list[str] | tuple[str, ...] | None,
+    *,
+    include_role1: bool = True,
+) -> list[int]:
+    """Returns the 1-based `<Picture K>` indices that are replacement characters."""
+    if extra_roles is None:
+        return list(range(1, max(1, int(pic_count or 1)) + 1))
+    roles = list(extra_roles)
+    chars = [1] if include_role1 else []
+    base = 2 if include_role1 else 1
+    for idx, role in enumerate(roles):
+        pic = idx + base
+        if pic > int(pic_count or 1):
+            break
+        if str(role or "").strip().lower() == "character" and pic not in chars:
+            chars.append(pic)
+    return chars
 
 
 def _parse_comfy_workflow_json(raw_json: str, models_dir: str = "", gpu_cc: int = 0) -> dict[str, Any]:
@@ -740,20 +811,338 @@ def _extract_llm_content(data: dict[str, Any]) -> str:
     return ""
 
 
-def _parse_llm_json(raw: str) -> dict[str, Any]:
-    txt = re.sub(r"<think>.*?</think>", "", raw or "", flags=re.S | re.I).strip()
-    m_fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", txt, flags=re.S | re.I)
-    if m_fence:
-        txt = m_fence.group(1).strip()
-    else:
-        s_idx = txt.find("{")
-        e_idx = txt.rfind("}")
-        if s_idx != -1 and e_idx > s_idx:
-            txt = txt[s_idx : e_idx + 1]
-    obj = json.loads(txt)
-    if not isinstance(obj, dict):
-        raise ValueError("JSON root is not an object")
-    return obj
+def _strip_think_blocks(raw: str) -> str:
+    txt = re.sub(r"<(?:think|thought)>.*?</(?:think|thought)>", "", raw or "", flags=re.S | re.I)
+    # Handle models that omit the opening <think> tag and only emit a closing </think>.
+    m_end = re.search(r"</(?:think|thought)>", txt, flags=re.I)
+    if m_end:
+        txt = txt[m_end.end():]
+    return txt.strip()
+
+
+def _json_object_spans(text: str) -> list[str]:
+    """Extracts balanced {...} spans while respecting JSON string escapes."""
+    spans: list[str] = []
+    start = -1
+    depth = 0
+    in_str = False
+    escaped = False
+    for i, ch in enumerate(text):
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                start = i
+            depth += 1
+        elif ch == "}" and depth:
+            depth -= 1
+            if depth == 0 and start >= 0:
+                spans.append(text[start : i + 1])
+                start = -1
+    return spans
+
+
+def _json_root_spans(text: str) -> list[str]:
+    """Extracts balanced {...} and [...] spans while respecting JSON string escapes."""
+    spans: list[str] = []
+    stack: list[str] = []
+    start = -1
+    in_str = False
+    escaped = False
+    for i, ch in enumerate(text):
+        if in_str:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+            continue
+        if ch in "{[":
+            if not stack:
+                start = i
+            stack.append(ch)
+        elif ch in "}]":
+            if not stack:
+                continue
+            opener = stack.pop()
+            if (opener == "{" and ch == "}") or (opener == "[" and ch == "]"):
+                if not stack and start >= 0:
+                    spans.append(text[start : i + 1])
+                    start = -1
+            else:
+                stack.clear()
+                start = -1
+    return spans
+
+
+def _strip_json_comments(text: str) -> str:
+    """Removes // and /* */ comments outside JSON strings."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    quote = ""
+    escaped = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                in_str = False
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = True
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "/":
+            i += 2
+            while i < n and text[i] not in "\r\n":
+                i += 1
+            continue
+        if ch == "/" and i + 1 < n and text[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (text[i] == "*" and text[i + 1] == "/"):
+                if text[i] in "\r\n":
+                    out.append(text[i])
+                i += 1
+            i += 2
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _replace_json_literals_for_python(text: str) -> str:
+    """Turns JSON true/false/null into Python literals outside strings for literal_eval fallback."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    in_str = False
+    quote = ""
+    escaped = False
+    while i < n:
+        ch = text[i]
+        if in_str:
+            out.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == quote:
+                in_str = False
+            i += 1
+            continue
+        if ch in ('"', "'"):
+            in_str = True
+            quote = ch
+            out.append(ch)
+            i += 1
+            continue
+        replaced = False
+        for literal, py_literal in (("true", "True"), ("false", "False"), ("null", "None")):
+            if text.startswith(literal, i):
+                before = text[i - 1] if i > 0 else ""
+                after = text[i + len(literal)] if i + len(literal) < n else ""
+                if not (before.isalnum() or before == "_") and not (after.isalnum() or after == "_"):
+                    out.append(py_literal)
+                    i += len(literal)
+                    replaced = True
+                    break
+        if replaced:
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _loads_json_lenient(text: str) -> Any:
+    """Loads JSON that may contain comments, raw control characters, trailing commas or smart quotes."""
+    text = text.lstrip("\ufeff")
+    base = _strip_json_comments(text)
+    candidates: list[str] = [base]
+    no_trailing = re.sub(r",\s*([}\]])", r"\1", base)
+    if no_trailing != base:
+        candidates.append(no_trailing)
+    escaped_quotes = _escape_inner_quotes(no_trailing)
+    if escaped_quotes != no_trailing:
+        candidates.append(escaped_quotes)
+    for cand in list(candidates):
+        smart = (
+            cand.replace("\u201c", '"')
+            .replace("\u201d", '"')
+            .replace("\u2018", "'")
+            .replace("\u2019", "'")
+        )
+        if smart != cand:
+            candidates.append(smart)
+    last_err: Exception | None = None
+    for cand in candidates:
+        for strict in (True, False):
+            try:
+                return json.loads(cand, strict=strict)
+            except Exception as exc:  # noqa: BLE001 - try the next repair
+                last_err = exc
+    # Python-style dict/list fallback: single quotes, trailing commas, True/False/None.
+    for cand in candidates:
+        for py_cand in (cand, _replace_json_literals_for_python(cand)):
+            try:
+                val = ast.literal_eval(py_cand)
+            except Exception as exc:  # noqa: BLE001 - try the next repair
+                last_err = exc
+                continue
+            if isinstance(val, (dict, list)):
+                return val
+    if last_err is not None:
+        # Callers (e.g. reframe_ai) only catch ValueError/TypeError/JSONDecodeError.
+        # Never let SyntaxError from ast.literal_eval escape as a 500 error.
+        if isinstance(last_err, ValueError):
+            raise last_err
+        raise ValueError(f"JSON parse failed: {last_err}") from last_err
+    raise ValueError("empty JSON candidate")
+
+
+def _escape_inner_quotes(text: str) -> str:
+    """Escapes quotes that appear inside JSON string values (common in LLM prose)."""
+    out: list[str] = []
+    in_str = False
+    escaped = False
+    for i, ch in enumerate(text):
+        if in_str:
+            if escaped:
+                escaped = False
+                out.append(ch)
+                continue
+            if ch == "\\":
+                escaped = True
+                out.append(ch)
+                continue
+            if ch == '"':
+                j = i + 1
+                while j < len(text) and text[j] in " \t\r\n":
+                    j += 1
+                nxt = text[j] if j < len(text) else ""
+                if nxt in ",}]:":  # closing quote of a key/value
+                    in_str = False
+                    out.append(ch)
+                else:
+                    out.append('\\"')
+                continue
+            out.append(ch)
+        else:
+            if ch == '"':
+                in_str = True
+            out.append(ch)
+    return "".join(out)
+
+
+def _parse_llm_json(
+    raw: str,
+    *,
+    list_key: str | None = None,
+    any_keys: tuple[str, ...] | list[str] | None = None,
+) -> dict[str, Any]:
+    txt = _strip_think_blocks(raw).lstrip("\ufeff")
+    block_spans: list[tuple[str, int]] = []
+    for m in re.finditer(r"```([a-zA-Z]*)[ \t]*\r?\n?([\s\S]*?)```", txt):
+        lang, body = (m.group(1) or "").strip().lower(), m.group(2).strip()
+        weight = 2 if lang == "json" else 1
+        block_spans.append((body, weight))
+    spans = _json_root_spans(txt)
+    # Ordered candidates with (source_priority, position). Highest priority wins only
+    # when parsed content quality score is also high; we score all candidates and pick best.
+    candidates: list[tuple[str, int, int]] = [(txt, 3, 0)]
+    for pos, (body, weight) in enumerate(block_spans):
+        candidates.append((body, 2 + weight, pos + 1))
+    for pos, sp in enumerate(spans):
+        candidates.append((sp, 1, pos + 1))
+    want_keys = tuple(k for k in (any_keys or ()) if k)
+    last_err: Exception | None = None
+    list_fields = ("persons", "cast", "shots", "character_targets", "extra_refs")
+
+    def _score_obj(obj: dict[str, Any]) -> float:
+        s = 0.0
+        if want_keys:
+            hit = sum(1 for k in want_keys if k in obj)
+            if hit == 0:
+                return -1.0
+            s += 4.0 * hit
+        for k in list_fields:
+            if k in obj:
+                v = obj[k]
+                if isinstance(v, list):
+                    s += 3.0 if v else 1.0
+                    # Real answers contain dict entries with concrete text, schema examples have "..."
+                    if any(isinstance(e, dict) and any(len(str(val)) >= 4 for val in e.values() if val is not None) for e in v):
+                        s += 3.0
+                else:
+                    # Scalar/typed placeholder like "shots": 3 or "shots": "array" is a schema or malformed.
+                    s -= 6.0
+        for k in ("target_desc", "role_desc", "scene", "scene_desc"):
+            if k in obj and isinstance(obj[k], str) and obj[k].strip():
+                val = obj[k].strip().lower()
+                s += 1.5 if val not in ("string", "example", "...", "description") else -3.0
+        s += min(len(obj.keys()), 12) * 0.3
+        return s
+
+    def _collect(min_score: float) -> dict[str, Any] | None:
+        nonlocal last_err
+        best_obj: dict[str, Any] | None = None
+        best_rank: tuple[float, float] | None = None
+        for cand, src_pri, pos_idx in candidates:
+            if not cand or ("{" not in cand and "[" not in cand):
+                continue
+            try:
+                obj = _loads_json_lenient(cand)
+            except Exception as exc:  # noqa: BLE001 - try the next candidate
+                last_err = exc
+                continue
+            # Some providers wrap the object in a JSON string (double-encoded).
+            if isinstance(obj, str) and ("{" in obj or "[" in obj):
+                try:
+                    obj = _loads_json_lenient(obj)
+                except Exception as exc:  # noqa: BLE001
+                    last_err = exc
+            if isinstance(obj, list) and list_key:
+                obj = {list_key: obj}
+            if not isinstance(obj, dict):
+                continue
+            sc = _score_obj(obj)
+            if sc < min_score:
+                continue
+            # Prefer higher content score, then higher source priority, then later position.
+            rank = (sc + src_pri * 1.5, float(pos_idx))
+            if best_rank is None or rank > best_rank:
+                best_rank = rank
+                best_obj = obj
+        return best_obj
+
+    found = _collect(min_score=0.0) or _collect(min_score=-999.0)
+    if found is not None:
+        return found
+    if last_err is not None:
+        if isinstance(last_err, ValueError):
+            raise last_err
+        raise ValueError(f"JSON parse failed: {last_err}") from last_err
+    raise ValueError("JSON root is not an object")
 
 
 def _is_within(child: Path, parent: Path) -> bool:
@@ -855,7 +1244,55 @@ def _shot_frame_stamps(duration: float) -> list[float]:
     return [max(0.0, dur * (0.02 + 0.96 * i / max(1, n - 1))) for i in range(n)]
 
 
-def _video_frames_to_data_uri(video_path: Path) -> str:
+def _video_frame_to_data_uri(
+    video_path: Path,
+    ts: float,
+    *,
+    max_side: int = 1024,
+    ffmpeg: str = "",
+    reverse: bool = False,
+) -> str:
+    """Extracts one full-resolution frame (first or last) as a data URI for the vision model."""
+    find_fn = app_attr("find_tool", find_tool)
+    out_dir = Path(app_attr("OUTPUT_DIR", OUTPUT_DIR))
+    sub_mod = app_attr("subprocess", subprocess)
+    os_mod = app_attr("os", os)
+    ff = ffmpeg or find_fn("ffmpeg")
+    if not ff:
+        raise HTTPException(status_code=400, detail="抽取视频画面需要 FFmpeg，请先在顶部『模型管家』一键配置。")
+    cache_dir = out_dir / "cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    tmp_jpg = cache_dir / f"_vlm_edge_{os_mod.getpid()}_{int(time.time() * 1000)}_{uuid.uuid4().hex[:6]}.jpg"
+    no_win = app_attr("no_window_flags", no_window_flags)(sub_mod, os_mod)
+    scale = (
+        f"scale='if(gt(iw,ih),min({max_side},iw),-2)':"
+        f"'if(gt(iw,ih),-2,min({max_side},ih))'"
+    )
+    vf = f"reverse,{scale}" if reverse else scale
+    try:
+        proc = sub_mod.run(
+            [
+                ff, "-y", "-v", "error", "-ss", f"{max(0.0, float(ts)):.3f}",
+                "-i", str(video_path), "-vf", vf, "-frames:v", "1", "-q:v", "2", str(tmp_jpg),
+            ],
+            capture_output=True,
+            timeout=30,
+            creationflags=no_win,
+        )
+        if proc.returncode == 0 and tmp_jpg.is_file() and tmp_jpg.stat().st_size > 0:
+            return "data:image/jpeg;base64," + base64.b64encode(tmp_jpg.read_bytes()).decode("ascii")
+        raw_err = getattr(proc, "stderr", b"") or b""
+        err_txt = raw_err.decode("utf-8", errors="replace") if isinstance(raw_err, (bytes, bytearray)) else str(raw_err)
+        err_tail = " ".join(err_txt.strip().splitlines()[-3:]).strip()
+        raise HTTPException(
+            status_code=500,
+            detail="从原视频抽取画面失败，请确认视频文件完整" + (f"（{err_tail[:240]}）" if err_tail else "") + "。",
+        )
+    finally:
+        tmp_jpg.unlink(missing_ok=True)
+
+
+def _video_frames_to_data_uri(video_path: Path, include_edges: bool = False) -> str | list[str]:
     """Renders a time-ordered contact-sheet grid from source video with optional timestamp labels."""
     find_fn = app_attr("find_tool", find_tool)
     probe_fn = app_attr("probe_media_file", probe_media_file)
@@ -923,6 +1360,7 @@ def _video_frames_to_data_uri(video_path: Path) -> str:
     tmp_jpg = cache_dir / f"_vlm_{pid}_{ts_ms}.jpg"
     no_win = app_attr("no_window_flags", no_window_flags)(sub_mod, os_mod)
     last_err = ""
+    grid_uri = ""
     try:
         for attempt in (("labels", "plain") if font else ("plain",)):
             graph = _build_graph(attempt == "labels")
@@ -947,7 +1385,8 @@ def _video_frames_to_data_uri(video_path: Path) -> str:
                         creationflags=no_win,
                     )
                     if proc.returncode == 0 and tmp_jpg.is_file() and tmp_jpg.stat().st_size > 0:
-                        return "data:image/jpeg;base64," + base64.b64encode(tmp_jpg.read_bytes()).decode("ascii")
+                        grid_uri = "data:image/jpeg;base64," + base64.b64encode(tmp_jpg.read_bytes()).decode("ascii")
+                        break
                     raw_err = getattr(proc, "stderr", b"") or b""
                     err_txt = (
                         raw_err.decode("utf-8", errors="replace")
@@ -962,10 +1401,24 @@ def _video_frames_to_data_uri(video_path: Path) -> str:
                     break
             finally:
                 fc_file.unlink(missing_ok=True)
-        detail_msg = "从原视频抽取画面失败，请确认视频文件完整" + (f"（{last_err}）" if last_err else "") + "。"
-        raise HTTPException(status_code=500, detail=detail_msg)
+            if grid_uri:
+                break
+        if not grid_uri:
+            detail_msg = "从原视频抽取画面失败，请确认视频文件完整" + (f"（{last_err}）" if last_err else "") + "。"
+            raise HTTPException(status_code=500, detail=detail_msg)
     finally:
         tmp_jpg.unlink(missing_ok=True)
+    if not include_edges:
+        return grid_uri
+    first_uri = _video_frame_to_data_uri(video_path, 0.0, max_side=1024, ffmpeg=ffmpeg)
+    last_uri = _video_frame_to_data_uri(
+        video_path,
+        max(0.0, full_dur - 0.5),
+        max_side=1024,
+        ffmpeg=ffmpeg,
+        reverse=True,
+    )
+    return [first_uri, grid_uri, last_uri]
 
 
 _PERF_LEAK_RE = re.compile(
@@ -998,12 +1451,24 @@ def _split_watch_meta(raw: str) -> tuple[dict[str, Any], str]:
         m = re.match(r"^(?:META\s*[:：]?\s*)(\{.*\})\s*$", first, re.I)
         if m:
             try:
-                parsed = json.loads(m.group(1))
+                parsed = _loads_json_lenient(m.group(1))
                 if isinstance(parsed, dict):
                     meta = parsed
             except Exception:
                 pass
             text = "\n".join(lines[1:]).strip()
+        elif re.match(r"^META\b", first, re.I):
+            # The provider may pretty-print the META object across several lines.
+            for span in _json_object_spans(text):
+                try:
+                    parsed = _loads_json_lenient(span)
+                except Exception:
+                    continue
+                if isinstance(parsed, dict):
+                    meta = parsed
+                    tail = text[text.find(span) + len(span) :].strip()
+                    text = tail
+                    break
     return meta, text
 
 
@@ -1019,19 +1484,13 @@ def _looks_turnaround(img_path: Path) -> bool:
 
 def _six_analysis_json(raw: str) -> dict[str, Any] | None:
     cleaned = _clean_model_output(raw)
-    _, rest = _split_watch_meta(cleaned)
-    cand = rest or cleaned
-    try:
-        obj = json.loads(cand)
-        if isinstance(obj, dict) and ("shots" in obj or "cast" in obj or "scene" in obj):
-            return obj
-    except Exception:
-        pass
-    m = re.search(r"\{[\s\S]*\}", cand)
-    if m:
+    meta, rest = _split_watch_meta(cleaned)
+    for cand in (rest, cleaned, meta):
+        if not cand:
+            continue
         try:
-            obj = json.loads(m.group(0))
-            if isinstance(obj, dict):
+            obj = _parse_llm_json(cand, any_keys=("shots", "cast", "scene"))
+            if isinstance(obj, dict) and ("shots" in obj or "cast" in obj or "scene" in obj):
                 return obj
         except Exception:
             pass
@@ -1069,12 +1528,16 @@ def _compose_six_section(
     is_turnaround: bool = False,
     extra_ref_roles: list[str] | tuple[str, ...] | None = None,
     swap_scene_note: str = "",
+    character_targets: list[str] | tuple[str, ...] | None = None,
+    has_role1_image: bool = True,
+    bind_single_target: bool = False,
 ) -> str:
     """Programmatically assembles an official 6-section Ref2VA swap prompt from structured analysis."""
-    bg_pics = [p for p in _extract_bg_pic_indices(extra_ref_roles) if 2 <= p <= pic_count] if (extra_ref_roles is not None and pic_count > 1) else []
+    first_extra_pic = 2 if has_role1_image else 1
+    bg_pics = [p for p in _extract_bg_pic_indices(extra_ref_roles, include_role1=has_role1_image) if first_extra_pic <= p <= pic_count] if (extra_ref_roles is not None and pic_count > first_extra_pic - 1) else []
     bg_pic_set = set(bg_pics)
     desc_by_pic: dict[int, str] = {}
-    for item in (an.get("cast") or []):
+    for item in ([x for x in (an.get("cast") or []) if isinstance(x, dict)] if isinstance(an.get("cast"), list) else []):
         if not isinstance(item, dict):
             continue
         try:
@@ -1086,29 +1549,68 @@ def _compose_six_section(
         d = _scrub_performer(str(item.get("desc") or "").strip())
         if d:
             desc_by_pic[idx] = d if d.endswith(".") else f"{d}."
-    has_aux_roles = extra_ref_roles is not None and pic_count > 1
-    aux_pics = [p for p in range(2, pic_count + 1) if p not in bg_pic_set] if has_aux_roles else []
+    has_aux_roles = extra_ref_roles is not None and pic_count > first_extra_pic - 1
+    character_pics = _character_pic_indices(pic_count, extra_ref_roles, include_role1=has_role1_image)
+    char_pic_set = set(character_pics)
+    aux_pics = [p for p in range(first_extra_pic, pic_count + 1) if p not in bg_pic_set and p not in char_pic_set]
     extra_desc_by_pic: dict[int, str] = {}
-    for item in (an.get("extra_refs") or []):
+    for item in ([x for x in (an.get("extra_refs") or []) if isinstance(x, dict)] if isinstance(an.get("extra_refs"), list) else []):
         if not isinstance(item, dict):
             continue
         try:
             idx = int(item.get("pic"))
         except Exception:
             continue
-        if idx < 2 or idx > pic_count or idx in bg_pic_set:
+        if idx < first_extra_pic or idx > pic_count or idx in bg_pic_set:
             continue
         d = _scrub_performer(str(item.get("desc") or "").strip())
         if d:
             extra_desc_by_pic[idx] = d if d.endswith(".") else f"{d}."
-    n_cast = 1 if has_aux_roles else max([pic_count] + list(desc_by_pic.keys()))
+    n_cast = len(character_pics)
     subs = [f"<Subject {i}>" for i in range(1, n_cast + 1)]
+    target_list = [str(x or "").strip() for x in (character_targets or [])]
+    multi_char = n_cast > 1
+
+    def _target_phrase(i: int) -> str:
+        raw = target_list[i - 1] if (i - 1) < len(target_list) else ""
+        if not raw:
+            return "the main performer" if i == 1 else f"performer {i}"
+        return format_swap_target_phrase(raw)
+
+    def _desc_text(i: int) -> str:
+        pic_i = character_pics[i - 1]
+        return (desc_by_pic.get(pic_i) or "the character").rstrip(".")
+
+    def _desc_phrase(i: int) -> str:
+        pic_i = character_pics[i - 1]
+        return (desc_by_pic.get(pic_i) or f"the character shown in <Picture {pic_i}>.").rstrip(".")
+
+    def _join_and(items: list[str]) -> str:
+        if not items:
+            return ""
+        if len(items) == 1:
+            return items[0]
+        return ", ".join(items[:-1]) + " and " + items[-1]
+
+    def _join_comma_and(items: list[str]) -> str:
+        if not items:
+            return ""
+        if len(items) == 1:
+            return items[0]
+        return ", ".join(items[:-1]) + ", and " + items[-1]
+
+    summary_pairs = [
+        f"{_target_phrase(i)} becomes <Subject {i}>, {_desc_phrase(i)}"
+        for i in range(1, n_cast + 1)
+    ] if multi_char else []
+    summary_mapping = _join_comma_and(summary_pairs)
+    picture_refs = _join_and([f"<Picture {p}>" for p in character_pics])
 
     style = _inline_phrase(_scrub_performer(str(an.get("style") or ""))) or "the same visual style as <Video 1>"
     scene = _inline_phrase(str(an.get("scene") or ""))
     scene_bg = _inline_phrase(_scrub_performer(str(an.get("scene_bg") or "")))
-    soundscape = _scrub_performer(_inline_phrase(str(an.get("soundscape") or "")))
-    music_raw = re.sub(r"\s+", " ", str(an.get("music") or "").strip())
+    soundscape = _scrub_performer(_inline_phrase(str(an.get("soundscape") or ""))) if keep_audio else ""
+    music_raw = re.sub(r"\s+", " ", str(an.get("music") or "").strip()) if keep_audio else "N/A"
     music = "N/A" if (not music_raw or re.match(r"^n\s*/?\s*a\b", music_raw, re.I)) else _inline_phrase(music_raw)
 
     prop_note = (
@@ -1123,17 +1625,36 @@ def _compose_six_section(
         env_phrase = "scene, background, lighting, props, framing, lens and camera movement" if keep_bg else "framing, lens, camera movement and motion timing"
 
     out: list[str] = ["subject_definitions:"]
+    if multi_char:
+        source_def = "<Video 1> is the source video for the editing task"
+        if scene:
+            source_def += f": {scene.rstrip('.')}"
+        source_def += ". It supplies the original shot, camera movement, motion, timing and performance."
+        out.append(source_def)
     for i in range(1, n_cast + 1):
-        desc = desc_by_pic.get(i) or f"the character shown in <Picture {i}>."
-        out.append(
-            f"<Subject {i}> is the character from <Picture {i}>. {desc} "
-            f"Appearance is decided by <Picture {i}> alone: face, hair, skin, body proportions, garments and accessories "
-            f"are rebuilt exclusively from <Picture {i}> across every frame.{prop_note}{turn_note}"
-        )
+        pic_i = character_pics[i - 1]
+        if multi_char:
+            out.append(
+                f"<Subject {i}> is the replacement character from <Picture {pic_i}>: {_desc_phrase(i)}. "
+                f"<Subject {i}> replaces {_target_phrase(i)} in <Video 1>. "
+                f"Appearance is decided by <Picture {pic_i}> alone: face, hair, skin, body proportions, garments and accessories "
+                f"are rebuilt exclusively from <Picture {pic_i}> across every frame.{prop_note}{turn_note}"
+            )
+        else:
+            desc = desc_by_pic.get(pic_i) or f"the character shown in <Picture {pic_i}>."
+            out.append(
+                f"<Subject {i}> is the character from <Picture {pic_i}>. {desc} "
+                f"Appearance is decided by <Picture {pic_i}> alone: face, hair, skin, body proportions, garments and accessories "
+                f"are rebuilt exclusively from <Picture {pic_i}> across every frame.{prop_note}{turn_note}"
+            )
     if has_aux_roles:
         roles_list = list(extra_ref_roles or [])
         for idx in range(pic_count - 1):
-            pic_idx = idx + 2
+            pic_idx = idx + first_extra_pic
+            if pic_idx > pic_count:
+                break
+            if pic_idx in char_pic_set:
+                continue
             if pic_idx in bg_pic_set:
                 bg_desc_clause = scene_bg or "the environment, architecture, props, lighting and color palette shown in the background reference"
                 out.append(
@@ -1146,11 +1667,12 @@ def _compose_six_section(
                     f"<Picture {pic_idx}> provides {role_txt}."
                     + (f" {extra_desc}" if extra_desc else "")
                 )
-    out.append(
-        "<Video 1> is the source reference video supplying motion and camera trajectory, in which performers are replaced by "
-        + ", ".join(subs)
-        + " matching each corresponding reference image."
-    )
+    if not multi_char:
+        out.append(
+            "<Video 1> is the source reference video supplying motion and camera trajectory, in which performers are replaced by "
+            + ", ".join(subs)
+            + " matching each corresponding reference image."
+        )
     if keep_audio:
         out.append("<Audio 1> is the original audio track of <Video 1> reused continuously.")
 
@@ -1161,20 +1683,63 @@ def _compose_six_section(
         if aux_pics
         else ""
     )
-    out += [
-        "",
-        "summary:",
-        f"[video editing + reference generation{' + audio reuse' if keep_audio else ''}] "
-        f"The target video is an edited version of <Video 1>. Replace the source performer(s) with {', '.join(subs)} "
-        f"from frame 1 through the final frame; "
-        + (f"{bg_replace_clauses}{bg_setting_summary} " if bg_pics else "")
-        + f"the {env_phrase} follow <Video 1>.{aux_summary}",
-        "",
-        "retention_analysis:",
-    ]
+    if multi_char:
+        if bg_pics:
+            summary_rest = "Everyone else stays as in <Video 1>; the background follows the background reference."
+        elif keep_bg:
+            summary_rest = "Everyone else and the background stay as in <Video 1>."
+        else:
+            summary_rest = "The other people stay as in <Video 1>; the background is not constrained."
+        summary_line = (
+            f"[video editing + reference generation{' + audio reuse' if keep_audio else ''}] "
+            f"The target video is an edited version of <Video 1> in which {summary_mapping}, "
+            f"looking exactly as they do in {picture_refs}. "
+            + summary_rest + " "
+            + "The shot, camera movement, motion, timing and performance of <Video 1> are kept."
+            + (f" {bg_replace_clauses}{bg_setting_summary}" if bg_pics else "")
+            + aux_summary
+        )
+    else:
+        single_target = _target_phrase(1) if bind_single_target else ""
+        single_replace = (
+            f"{single_target} becomes {subs[0]}"
+            if single_target and target_list and target_list[0]
+            else f"Replace the source performer(s) with {', '.join(subs)}"
+        )
+        summary_line = (
+            f"[video editing + reference generation{' + audio reuse' if keep_audio else ''}] "
+            f"The target video is an edited version of <Video 1>. "
+            f"{single_replace} from frame 1 through the final frame; "
+            + (f"{bg_replace_clauses}{bg_setting_summary} " if bg_pics else "")
+            + f"the {env_phrase} follow <Video 1>.{aux_summary}"
+        )
+    out += ["", "summary:", summary_line, "", "retention_analysis:"]
+    if multi_char:
+        if keep_bg and not bg_pics:
+            out.append(
+                "<Video 1> (source video editing): fully_preserved - the shot, camera framing and movement, "
+                "motion, timing and performance are copied frame for frame; the background, lighting and environment are copied as well."
+            )
+        elif bg_pics:
+            out.append(
+                "<Video 1> (source video editing): partially_preserved - the shot, camera framing and movement, "
+                "motion, timing and performance are copied frame for frame; the background is replaced by the background reference."
+            )
+        else:
+            out.append(
+                "<Video 1> (source video editing): partially_preserved - the shot, camera framing and movement, "
+                "motion, timing and performance are copied frame for frame; the background is not constrained."
+            )
+        for i in range(1, n_cast + 1):
+            pic_i = character_pics[i - 1]
+            out.append(
+                f"<Picture {pic_i}> (appears in [Shot 1]): reference - reference image for <Subject {i}>; "
+                f"the character's face, hair, body proportions, outfit and accessories are taken from <Picture {pic_i}>."
+            )
     for i in range(1, n_cast + 1):
+        pic_i = character_pics[i - 1]
         out.append(
-            f"<Subject {i}> (every shot): fully_preserved - the face, hair, skin, body proportions, outfit and accessories from <Picture {i}>."
+            f"<Subject {i}> (every shot): fully_preserved - the face, hair, skin, body proportions, outfit and accessories from <Picture {pic_i}>."
         )
     for k in bg_pics:
         out.append(
@@ -1183,15 +1748,17 @@ def _compose_six_section(
     if has_aux_roles:
         roles_list = list(extra_ref_roles or [])
         for k in aux_pics:
-            role_txt = describe_extra_ref_role(roles_list[k - 2] if (k - 2) < len(roles_list) else "")
+            role_idx = k - first_extra_pic
+            role_txt = describe_extra_ref_role(roles_list[role_idx] if 0 <= role_idx < len(roles_list) else "")
             extra_desc = extra_desc_by_pic.get(k) or desc_by_pic.get(k)
             out.append(
-                f"<Picture {k}> ({role_txt}): reference_preserved - "
+                f"<Picture {k}> ({role_txt}): reference - "
                 + (extra_desc if extra_desc else f"match the {role_txt} shown in <Picture {k}>.")
             )
-    out.append(
-        f"<Video 1> ({env_phrase}): {'fully_preserved' if (keep_bg and not bg_pics) else 'weak_reference'} - layout, timing and motion trajectory follow <Video 1>."
-    )
+    if not multi_char:
+        out.append(
+            f"<Video 1> ({env_phrase}): {'fully_preserved' if (keep_bg and not bg_pics) else 'partially_preserved'} - layout, timing and motion trajectory follow <Video 1>."
+        )
     if keep_audio:
         out.append("<Audio 1>: fully_copy - the original synchronized audio of <Video 1> is preserved intact.")
 
@@ -1219,11 +1786,22 @@ def _compose_six_section(
         if aux_detail_parts
         else ""
     )
-    out.append(
-        f"The target video features {style}. {', '.join(subs)} appear from the opening frame onwards, "
-        f"consistent in wide shots and close-ups alike; {stage_txt}.{aux_detail_clause}"
-    )
-    shots = [s for s in (an.get("shots") or []) if isinstance(s, dict)][:4]
+    if multi_char:
+        detail_pairs = [
+            f"{_target_phrase(i)} becomes <Subject {i}> ({_desc_phrase(i)})"
+            for i in range(1, n_cast + 1)
+        ]
+        out.append(
+            f"The target video features {style}. In the same framing as <Video 1>, {_join_comma_and(detail_pairs)}; "
+            f"each replacement character stands exactly where the source person stood and repeats the same actions with the same timing; "
+            f"{stage_txt}.{aux_detail_clause}"
+        )
+    else:
+        out.append(
+            f"The target video features {style}. {', '.join(subs)} appear from the opening frame onwards, "
+            f"consistent in wide shots and close-ups alike; {stage_txt}.{aux_detail_clause}"
+        )
+    shots = ([s for s in an.get("shots") if isinstance(s, dict)] if isinstance(an.get("shots"), list) else [])[:4]
     if not shots:
         shots = [{"framing": "The same framing as <Video 1>", "camera": "matching camera movement", "action": "performing the action sequence from <Video 1>", "sound": ""}]
     for idx, sh in enumerate(shots, 1):
@@ -1236,6 +1814,16 @@ def _compose_six_section(
         snd = str(sh.get("sound") or "").strip()
         extra_note = f" Scene direction: {scene_note_clean.rstrip('.')}." if (idx == 1 and scene_note_clean) else ""
         out.append(f"[Shot {idx}] {body}.{extra_note}" + (f" {snd}" if snd else ""))
+    if multi_char:
+        lock_pairs = [
+            f"{_target_phrase(i)} is this same <Subject {i}> exactly as in <Picture {character_pics[i - 1]}>"
+            for i in range(1, n_cast + 1)
+        ]
+        if keep_bg:
+            lock_tail = f"Only these {n_cast} people change, and everything else stays as in <Video 1>."
+        else:
+            lock_tail = f"Only these {n_cast} people change; the other people and camera movement stay as in <Video 1>, and the background is not constrained."
+        out.append("In every frame, " + _join_comma_and(lock_pairs) + ". " + lock_tail)
     if keep_audio:
         out.append("The synchronized original audio of <Audio 1> continues uninterrupted.")
 
@@ -1541,17 +2129,52 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
     role_path = ensure_fn(req.role_image)
     vid_path = ensure_fn(req.guide_video)
     raw_roles = list(getattr(req, "extra_ref_roles", None) or [])
+    raw_targets = list(getattr(req, "extra_ref_targets", None) or [])
+    raw_descs = list(getattr(req, "extra_ref_descs", None) or [])
     extra_paths: list[Path] = []
     extra_roles: list[str] = []
+    extra_targets: list[str] = []
+    extra_descs: list[str] = []
     for idx, raw_img in enumerate(req.extra_images[:6]):
         s_img = str(raw_img or "").strip()
         if s_img:
             extra_paths.append(ensure_fn(s_img))
             extra_roles.append(str(raw_roles[idx]).strip() if idx < len(raw_roles) else "")
+            extra_targets.append(str(raw_targets[idx]).strip() if idx < len(raw_targets) else "")
+            extra_descs.append(str(raw_descs[idx]).strip() if idx < len(raw_descs) else "")
+    is_viggle_swap = (req.swap_engine or "").strip().lower() == "viggle_swap"
+    if is_viggle_swap and extra_paths:
+        extra_roles = [str(r or "").strip() or "character" for r in extra_roles]
+    else:
+        # Preserve caller's roles (matches origin/main); only fill blanks with "other".
+        extra_roles = [str(r or "").strip() or "other" for r in extra_roles]
     pic_count = 1 + len(extra_paths)
 
     bg_pics = _extract_bg_pic_indices(extra_roles)
     bg_pic_set = set(bg_pics)
+    character_pics = _character_pic_indices(pic_count, extra_roles if extra_paths else None)
+    char_pic_set = set(character_pics)
+    multi_char = len(character_pics) > 1
+    char_targets_hint: list[str] = []
+    user_target_map: dict[int, str] = {}
+    if character_pics and 1 in character_pics:
+        # Only explicit target_desc (or target_desc field on request) is treated as a fixed target.
+        # `notes` is general user notes and must NEVER be forced as the role-1 target.
+        first_user_target = (getattr(req, "target_desc", "") or "").strip()
+        if first_user_target:
+            user_target_map[character_pics[0]] = re.sub(r"^(the|a|an)\s+", "", first_user_target, flags=re.I)
+    for idx, pic_i in enumerate(character_pics):
+        target_txt = ""
+        if pic_i in user_target_map:
+            target_txt = user_target_map[pic_i]
+        else:
+            # Map pic_i back to its actual extra image index (skipping non-character slots).
+            extra_idx = pic_i - 2
+            if 0 <= extra_idx < len(extra_targets):
+                target_txt = extra_targets[extra_idx]
+        char_targets_hint.append(
+            f"<Picture {pic_i}> replaces: {target_txt or 'choose the best matching person in <Video 1>'}"
+        )
     content: list[dict[str, Any]] = [
         {"type": "text", "text": "<Picture 1> (New replacement character reference):"},
         {"type": "image_url", "image_url": {"url": img_uri_fn(role_path, max_side=640)}},
@@ -1564,18 +2187,59 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
                 f"<Picture {i}>{tag_badge} (ENVIRONMENT / BACKGROUND REFERENCE ONLY — NOT A CHARACTER; "
                 "describe only environment, architecture, props, lighting and color palette, ignoring any people):"
             )
+        elif i in char_pic_set:
+            label_txt = f"<Picture {i}>{tag_badge} (NEW replacement character reference #{character_pics.index(i) + 1}):"
         else:
             label_txt = f"<Picture {i}>{tag_badge} ({role_desc_txt}):"
         content.append({"type": "text", "text": label_txt})
         content.append({"type": "image_url", "image_url": {"url": img_uri_fn(ep, max_side=640)}})
-    content.append({"type": "text", "text": "<Video 1> sampled frame grid (chronological L->R top->bottom):"})
-    content.append({"type": "image_url", "image_url": {"url": vid_uri_fn(vid_path)}})
+    video_uris = vid_uri_fn(vid_path, include_edges=True)
+    if isinstance(video_uris, str):
+        video_uris = [video_uris]
+    video_uris = [str(x) for x in video_uris if x]
+    if len(video_uris) >= 3:
+        video_imgs_note = (
+            "the final three images are the <Video 1> first frame, the <Video 1> sampled frame grid, "
+            "and the <Video 1> last frame"
+        )
+        content.append({"type": "text", "text": "<Video 1> first frame (0.0s):"})
+        content.append({"type": "image_url", "image_url": {"url": video_uris[0]}})
+        content.append({"type": "text", "text": "<Video 1> sampled frame grid (chronological L->R top->bottom):"})
+        content.append({"type": "image_url", "image_url": {"url": video_uris[1]}})
+        content.append({"type": "text", "text": "<Video 1> last frame (near the end):"})
+        content.append({"type": "image_url", "image_url": {"url": video_uris[2]}})
+    else:
+        video_imgs_note = "the final image is the <Video 1> sampled frame grid"
+        content.append({"type": "text", "text": "<Video 1> sampled frame grid (chronological L->R top->bottom):"})
+        content.append({"type": "image_url", "image_url": {"url": video_uris[0]}})
     scene_note = (getattr(req, "swap_scene_note", "") or "").strip()
     user_notes = (req.notes or "").strip()
     if scene_note:
         content.append({"type": "text", "text": f"Pre-write scene/action/camera guidance: {scene_note}"})
     if user_notes and user_notes != scene_note:
         content.append({"type": "text", "text": f"Additional user notes: {user_notes}"})
+    if multi_char or user_target_map:
+        fixed_prefix = (
+            "The targets explicitly chosen by the user are FIXED and MUST be used verbatim in character_targets"
+            if user_target_map
+            else "Match each replacement reference to its corresponding person in <Video 1>"
+        )
+        content.append({
+            "type": "text",
+            "text": f"{fixed_prefix}; people may be visible only in side/back views or across hard cuts. "
+                    "Keep each target an 8-16 word natural phrase ordered from the most visually salient cues (outfit color/shape, gender/build, hair) "
+                    "to finer distinguishing details, specific enough to exclude every other person. "
+                    "If the source person's screen position or visible side changes across the video, list the observed position+facing pairs with 'or' "
+                    "(e.g. 'center front-facing or left side-facing'; 'left side-facing or back-facing') rather than separate lists; keep each person's pair distinct from the other people. "
+                    + "; ".join(char_targets_hint),
+        })
+    for pic_i in character_pics:
+        if pic_i == 1:
+            continue
+        extra_idx = pic_i - 2
+        desc_txt = extra_descs[extra_idx] if 0 <= extra_idx < len(extra_descs) else ""
+        if desc_txt:
+            content.append({"type": "text", "text": f"<Picture {pic_i}> new-character notes: {desc_txt}"})
 
     extra_role_hint = ""
     if extra_paths:
@@ -1583,7 +2247,11 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
             (
                 f"<Picture {i}> role: ENVIRONMENT / BACKGROUND REFERENCE ONLY — NOT A CHARACTER"
                 if i in bg_pic_set
-                else f"<Picture {i}> role: {describe_extra_ref_role(r)}"
+                else (
+                    f"<Picture {i}> role: ADDITIONAL replacement character reference"
+                    if i in char_pic_set
+                    else f"<Picture {i}> role: {describe_extra_ref_role(r)}"
+                )
             )
             for i, r in enumerate(extra_roles, 2)
         ]
@@ -1591,13 +2259,34 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
     scene_hint = f' Follow the user scene/action/camera guidance: "{scene_note[:800]}".' if scene_note else ""
     bg_tags = ", ".join(f"<Picture {k}>" for k in bg_pics)
     bg_anti_subj2 = (
-        f" CRITICAL: {bg_tags} is ENVIRONMENT / BACKGROUND REFERENCE ONLY — NOT A CHARACTER; lock cast strictly to pic=1 (<Subject 1>) with ZERO <Subject 2>."
+        (
+            f" CRITICAL: {bg_tags} is ENVIRONMENT / BACKGROUND REFERENCE ONLY — NOT A CHARACTER; keep it separate from the replacement character subjects."
+            if multi_char
+            else f" CRITICAL: {bg_tags} is ENVIRONMENT / BACKGROUND REFERENCE ONLY — NOT A CHARACTER; lock cast strictly to pic=1 (<Subject 1>) with ZERO <Subject 2>."
+        )
         if bg_pics
         else ""
     )
 
-    aux_pics = [i for i in range(2, pic_count + 1) if i not in bg_pic_set]
+    aux_pics = [i for i in range(2, pic_count + 1) if i not in bg_pic_set and i not in char_pic_set]
+    char_tags = ", ".join(f"<Picture {p}>" for p in character_pics)
+    char_cast_list = ", ".join(f'{{"pic": {p}, "desc": "..."}}' for p in character_pics)
+    char_targets_schema = (
+        '- "character_targets": ['
+        + ", ".join(
+            f'{{"pic": {p}, "target": "8-16 word English phrase identifying the exact source person in <Video 1> that <Picture {p}> plays: '
+            'most visually salient dominant clothing color/garment first, then observed screen position + visible side as paired alternatives when they change '
+            '(e.g. \'center front-facing or left side-facing\'; \'left side-facing or back-facing\'), then headwear/hair/glasses and build; '
+            'keep each person\'s position+facing pair distinct from the other people"}}'
+            for p in character_pics
+        )
+        + "]\n"
+        if multi_char
+        else ""
+    )
     style_mode = (req.prompt_style or "h3_6section").strip().lower()
+    if is_viggle_swap:
+        style_mode = "h3_6section"
     if style_mode == "h3_6section":
         scene_bg_schema = (
             f'- "scene_bg": "25-40 word English description of ONLY environment, architecture, props, lighting and color palette shown in {bg_tags} (ignore any people)"\n'
@@ -1609,29 +2298,46 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
             if aux_pics
             else ""
         )
-        inspect_all_line = (
-            f"CRITICAL: Inspect ALL auxiliary images (<Picture 2> through <Picture {pic_count}>) and describe character appearance ONLY from <Picture 1> (never invent extra characters from background or auxiliary references), and NEVER describe the original source performer's appearance or clothing inside scene/shots.\n"
-            if pic_count > 1
-            else "CRITICAL: Describe character appearance ONLY from <Picture 1>, and NEVER describe the original source performer's appearance or clothing inside scene/shots.\n"
-        )
+        if multi_char:
+            inspect_all_line = (
+                f"CRITICAL: Inspect ALL images. {char_tags} are DIFFERENT replacement characters: describe each character "
+                "ONLY from its own picture and never merge or swap their identities. Never invent extra characters from background "
+                "or auxiliary references, and NEVER describe the original source performer's appearance or clothing inside scene/shots. "
+                "Analyze the <Video 1> first frame, the whole sampled frame grid, and the last frame across hard cuts and camera-angle changes; people may be visible only in side "
+                "or back view, briefly, or in separate shots and not simultaneously in one frame. Match each replacement to the right "
+                "source performer using the provided target hints and stable cues such as clothing, hair and body build.\n"
+            )
+        else:
+            inspect_all_line = (
+                f"CRITICAL: Inspect ALL auxiliary images (<Picture 2> through <Picture {pic_count}>) and describe character appearance ONLY from <Picture 1> (never invent extra characters from background or auxiliary references), and NEVER describe the original source performer's appearance or clothing inside scene/shots. "
+                "Analyze the <Video 1> first frame, the whole sampled frame grid, and the last frame across hard cuts and camera-angle changes; people may be visible only in side or back view or in separate shots.\n"
+                if pic_count > 1
+                else "CRITICAL: Describe character appearance ONLY from <Picture 1>, and NEVER describe the original source performer's appearance or clothing inside scene/shots. Analyze the <Video 1> first frame, the whole sampled frame grid, and the last frame across hard cuts and camera-angle changes.\n"
+            )
         sys_prompt = (
             "You analyze character-swap assets for MiniMax-H3 Ref2VA and return STRICT JSON only (no markdown fences).\n"
-            f"Images supplied: <Picture 1..{pic_count}> = replacement character & auxiliary reference assets; last image = <Video 1> sampled frame grid.\n"
+            f"Images supplied: <Picture 1..{pic_count}> = replacement character & auxiliary reference assets; {video_imgs_note}.\n"
             + (f"{extra_role_hint.strip()}\n" if extra_role_hint else "")
             + (f"{bg_anti_subj2.strip()}\n" if bg_anti_subj2 else "")
             + (f"{scene_hint.strip()}\n" if scene_hint else "")
             + inspect_all_line
+            + _TARGET_POSITION_FACING_OR_RULE + "\n"
             + "Use positive wording only (avoid 'never/not/no/without').\n"
             'Return JSON with keys:\n'
             '- "char_type": "realistic" | "cartoon_3d" | "anime"\n'
             '- "is_turnaround": boolean (true only if <Picture 1> is a multi-view turnaround sheet)\n'
-            '- "target_desc": short phrase identifying who to replace in multi-person shots, or "" for solo shots\n'
+            '- "target_desc": 8-16 word phrase identifying the person <Picture 1> replaces, ordered from most visually salient traits to finer details, including paired position+facing \'or\' alternatives when they change (always specific, even in solo shots)\n'
             '- "style": concise visual look phrase (e.g. "live-action photorealistic footage")\n'
             '- "scene": setting and lighting description of <Video 1>\n'
             + scene_bg_schema
             + extra_refs_schema
-            + '- "cast": [{"pic": 1, "desc": "25-40 word English description of visible face, hair, outfit and accessories in <Picture 1>"}] (ONLY pic=1; ZERO <Subject 2>)\n'
-            '- "shots": [{"framing": "...", "camera": "...", "action": "motion and timing in <Video 1> without naming original performer traits", "sound": "..."}]\n'
+            + (
+                f'- "cast": [{char_cast_list}] (25-40 word English description of visible face, hair, outfit and accessories for EACH replacement character picture; keep each identity separate)\n'
+                if multi_char
+                else '- "cast": [{"pic": 1, "desc": "25-40 word English description of visible face, hair, outfit and accessories in <Picture 1>"}] (ONLY pic=1; ZERO <Subject 2>)\n'
+            )
+            + char_targets_schema
+            + '- "shots": [{"framing": "...", "camera": "...", "action": "motion and timing in <Video 1> without naming original performer traits", "sound": "..."}]\n'
             '- "soundscape": concise ambient sound description\n'
             '- "music": "N/A"'
         )
@@ -1641,6 +2347,13 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
                 f"You have <Picture 1..{pic_count}>. Inspect ALL images (<Picture 1> through <Picture {pic_count}>).{extra_role_hint}{bg_anti_subj2} "
                 "Explicitly instruct replacing the background of <Video 1> with the background reference image while using ZERO <Subject 2> tags."
             )
+        elif multi_char:
+            multi_rule = (
+                f"You have {char_tags} as separate replacement characters. Inspect ALL images (<Picture 1> through <Picture {pic_count}>)."
+                f"{extra_role_hint} Map each reference to its selected source person: {'; '.join(char_targets_hint)}. "
+                "Mention every replacement explicitly and do not drop any reference. Analyze <Video 1> across hard cuts and angle "
+                "changes; people may be visible only in side/back view or in separate shots."
+            )
         elif pic_count > 1:
             multi_rule = (
                 f"You have <Picture 1..{pic_count}>. Inspect ALL images (<Picture 1> through <Picture {pic_count}>) "
@@ -1648,14 +2361,20 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
             )
         else:
             multi_rule = "CRITICAL: Only ONE reference image <Picture 1> exists; describe only <Subject 1> / <Picture 1> and use ZERO <Picture 2> tags."
+        concise_start = (
+            "Then blank line and ONE concise prompt describing the target video, e.g. 'The target video is an edited version of <Video 1> in which the man in red becomes the character from <Picture 1>, and the woman in blue becomes the character from <Picture 2>, ...', "
+            if multi_char
+            else "Then blank line and ONE concise prompt starting with 'Replace ... in <Video 1> with the character from <Picture 1>, ...', "
+        )
         sys_prompt = (
             "Write a concise single-paragraph English prompt for MiniMax-H3 character swap. Use positive wording only.\n"
             + multi_rule
+            + "\n" + _TARGET_POSITION_FACING_OR_RULE
             + (f"\n{scene_hint.strip()}" if scene_hint else "")
             + "\nOutput line 1 strictly as: META "
             + '{"char_type":"realistic|cartoon_3d|anime","is_turnaround":false,"target_desc":""}\n'
-            + "Then blank line and ONE concise prompt starting with 'Replace ... in <Video 1> with the character from <Picture 1>, ...', "
-            + "describing <Picture 1>'s visible outfit/hair and <Video 1>'s motion/setting without describing the source actor's clothes."
+            + concise_start
+            + "describing each reference character's visible outfit/hair and <Video 1>'s motion/setting without describing the source actor's clothes."
         )
 
     raw_text, used_model = app_attr("_invoke_llm_chat", _invoke_llm_chat)(
@@ -1681,17 +2400,107 @@ def run_swap_watch_prompt(req: SwapWatchReq) -> dict[str, Any]:
             meta_out["is_turnaround"] = an["is_turnaround"] or meta_out["is_turnaround"]
         if isinstance(an.get("target_desc"), str):
             meta_out["target_desc"] = re.sub(r"^(the|a|an)\s+", "", an["target_desc"].strip(), flags=re.I)
-        compose_fn = app_attr("_compose_six_section", _compose_six_section)
-        final_prompt = compose_fn(
-            an,
-            pic_count,
-            keep_bg=bool(req.keep_bg),
-            keep_audio=bool(req.keep_audio),
-            char_type=meta_out["char_type"],
-            is_turnaround=bool(meta_out["is_turnaround"]),
-            extra_ref_roles=extra_roles if extra_paths else None,
-            swap_scene_note=scene_note,
-        )
+        llm_targets: dict[int, str] = {}
+        raw_ct_list = an.get("character_targets")
+        for item in (raw_ct_list if isinstance(raw_ct_list, list) else []):
+            if not isinstance(item, dict):
+                continue
+            try:
+                pic_idx = int(item.get("pic"))
+            except Exception:
+                continue
+            target_txt = str(item.get("target") or item.get("desc") or "").strip()
+            if target_txt:
+                llm_targets[pic_idx] = re.sub(r"^(the|a|an)\s+", "", target_txt, flags=re.I)
+        char_targets: list[str] = []
+        for idx, pic_i in enumerate(character_pics):
+            user_pick = user_target_map.get(pic_i, "")
+            if not user_pick and pic_i != 1:
+                extra_idx = pic_i - 2
+                if 0 <= extra_idx < len(extra_targets):
+                    user_pick = re.sub(r"^(the|a|an)\s+", "", extra_targets[extra_idx], flags=re.I)
+            target_txt = (
+                user_pick
+                or llm_targets.get(pic_i, "")
+                or (meta_out["target_desc"] if idx == 0 else "")
+            )
+            if not target_txt:
+                target_txt = "the main performer" if idx == 0 else f"performer {idx + 1}"
+            char_targets.append(target_txt)
+        if char_targets:
+            meta_out["target_desc"] = char_targets[0]
+        if multi_char or char_targets:
+            # `extra_index` is the index into the filtered (non-empty path) `extra_images` array
+            # sent by the caller (`None` for role 1's <Picture 1>). Frontends must use it to
+            # write targets back to the right slot, never assume `pic - 2` indexes extraRefs.
+            meta_out["character_targets"] = [
+                {"pic": pic_i, "target": char_targets[i], "extra_index": (pic_i - 2 if pic_i >= 2 else None)}
+                for i, pic_i in enumerate(character_pics)
+            ]
+        if is_viggle_swap:
+            # Use the exact same official Viggle six-section template as auto-assembly so
+            # watch-written prompts never drift from runtime formatting (and avoid Ref2VA
+            # `<Audio 1>` / imperative `Replace` phrasing in Remake text-only conditioning).
+            from studio.services.generation_runner import _build_viggle_remix_prompt
+
+            cast_desc_by_pic: dict[int, str] = {}
+            for item in ([x for x in an.get("cast", []) if isinstance(x, dict)] if isinstance(an.get("cast"), list) else []):
+                try:
+                    cast_desc_by_pic[int(item.get("pic"))] = _scrub_performer(str(item.get("desc") or "").strip()).rstrip(".")
+                except Exception:
+                    continue
+            v_slots: list[dict[str, str]] = []
+            v_aux: list[tuple[int, str]] = []
+            for extra_idx, r_val in enumerate(extra_roles):
+                pic_no = extra_idx + 2
+                if r_val.lower() != "character" and r_val.lower() != "bg":
+                    v_aux.append((pic_no, r_val))
+            for subj_i, pic_i in enumerate(character_pics, 1):
+                if pic_i == 1:
+                    d_txt = cast_desc_by_pic.get(1, "")
+                    t_txt = char_targets[subj_i - 1] if subj_i - 1 < len(char_targets) else ""
+                else:
+                    extra_idx = pic_i - 2
+                    # Find user desc if slot's own extra_descs provided, else LLM cast desc.
+                    d_txt = cast_desc_by_pic.get(pic_i, "")
+                    # Prefer the user's explicit slot description when provided; otherwise LLM's cast description.
+                    if extra_idx < len(extra_descs) and extra_descs[extra_idx]:
+                        d_txt = extra_descs[extra_idx].strip().rstrip(".") or d_txt
+                    t_txt = char_targets[subj_i - 1] if subj_i - 1 < len(char_targets) else ""
+                v_slots.append({"pic": str(pic_i), "target": t_txt, "desc": d_txt, "slot": f"角色 {subj_i}"})
+            v_bg = [(pic, "bg") for idx, r in enumerate(extra_roles) for pic in [idx + 2] if r.lower() == "bg"]
+            shots_list = [s for s in an.get("shots", []) if isinstance(s, dict)] if isinstance(an.get("shots"), list) else []
+            actions = []
+            for s_item in shots_list[:3]:
+                a_txt = _scrub_performer(str(s_item.get("action") or "").strip()).rstrip(".")
+                if a_txt and a_txt.lower() not in [x.lower() for x in actions]:
+                    actions.append(a_txt)
+            scene_guidance = ". ".join([x for x in [scene_note.strip()] + actions if x]).strip()
+            final_prompt = _build_viggle_remix_prompt(
+                char_slots=v_slots,
+                aux_extra=v_aux,
+                bg_extra=v_bg,
+                keep_bg=bool(req.keep_bg),
+                keep_audio=bool(req.keep_audio),
+                scene_note=scene_guidance,
+                is_turnaround=bool(meta_out["is_turnaround"]),
+                char_type=meta_out["char_type"],
+            )
+        else:
+            compose_fn = app_attr("_compose_six_section", _compose_six_section)
+            final_prompt = compose_fn(
+                an,
+                pic_count,
+                keep_bg=bool(req.keep_bg),
+                keep_audio=bool(req.keep_audio),
+                char_type=meta_out["char_type"],
+                is_turnaround=bool(meta_out["is_turnaround"]),
+                extra_ref_roles=extra_roles if extra_paths else None,
+                swap_scene_note=scene_note,
+                character_targets=char_targets,
+                has_role1_image=True,
+                bind_single_target=False,
+            )
     else:
         parsed_meta, clean_body = _split_watch_meta(raw_out)
         if parsed_meta.get("char_type") in ("realistic", "cartoon_3d", "anime"):
@@ -1815,6 +2624,155 @@ def run_llm_models(req: LlmModelsReq) -> dict[str, Any]:
     return {"ok": True, "models": models[:300]}
 
 
+def _unescape_loose_str(raw: str) -> str:
+    try:
+        return json.loads(f'"{raw}"')
+    except Exception:
+        return raw.replace(r"\"", '"').replace(r"\n", " ").replace(r"\\", "\\")
+
+
+def _salvage_analyze_json(text: str, has_role: bool) -> dict[str, Any] | None:
+    """Locally extracts usable fields from truncated, fenced-with-prose, or broken LLM JSON.
+
+    Runs BEFORE an extra LLM repair round-trip so users don't fail on token-truncated replies.
+    """
+    cleaned = _clean_model_output(text or "")
+    # 1) Normal/lenient full parse, validated for expected field types.
+    try:
+        obj = _parse_llm_json(cleaned, list_key="persons", any_keys=("role_desc", "persons", "target_desc"))
+        if isinstance(obj, dict):
+            if has_role and isinstance(obj.get("role_desc"), str) and obj["role_desc"].strip():
+                return obj
+            if not has_role:
+                persons_in = obj.get("persons")
+                persons_ok = isinstance(persons_in, list) and any(
+                    (isinstance(e, dict) and str(e.get("desc") or e.get("description") or "").strip())
+                    or (isinstance(e, str) and e.strip())
+                    for e in persons_in
+                )
+                td = obj.get("target_desc") if isinstance(obj.get("target_desc"), str) else ""
+                if persons_ok or td.strip():
+                    return obj
+    except Exception:
+        pass
+
+    # 2) Extract complete {...} subobjects from an unclosed outer object or array.
+    persons: list[dict[str, str]] = []
+    seen_desc: set[str] = set()
+
+    def _clean_desc(s: str) -> str:
+        s = re.sub(r"^(the|a|an)\s+", "", str(s or "").strip(), flags=re.I).strip().strip('",')
+        return s if 3 <= len(s) <= 320 else ""
+
+    for span in _json_object_spans(cleaned):
+        if '"desc"' in span or "'desc'" in span or '"description"' in span or "'description'" in span:
+            m = re.search(
+                r'["\'](?:desc|description)["\']\s*:\s*(?:"((?:\\.|[^"\\])*)"|\'((?:\\.|[^\'\\])*)\')',
+                span,
+            )
+            if m:
+                raw_m = m.group(1) if m.group(1) is not None else (m.group(2) or "")
+                d = _clean_desc(_unescape_loose_str(raw_m))
+                if d and d not in seen_desc:
+                    seen_desc.add(d)
+                    persons.append({"id": len(persons) + 1, "desc": d})
+
+    # 3) Regex fallback for truncated tail string values (no closing brace/quote).
+    td_val = ""
+    m_td = re.search(
+        r'["\']target_desc["\']\s*:\s*(?:"((?:\\.|[^"\\])*)"|\'((?:\\.|[^\'\\])*)\')',
+        cleaned,
+    )
+    if m_td:
+        td_val = _clean_desc(_unescape_loose_str(m_td.group(1) if m_td.group(1) is not None else (m_td.group(2) or "")))
+    if not has_role:
+        # Catch truncated trailing entries without closing quote/brace (only append ones not already captured).
+        tail_matches = re.findall(
+            r'["\'](?:desc|description)["\']\s*:\s*(?:"([^"\n]{4,300})|\'([^\'\n]{4,300}))',
+            cleaned,
+        )
+        for raw_d1, raw_d2 in tail_matches:
+            raw_d = raw_d1 or raw_d2
+            d = _clean_desc(_unescape_loose_str(raw_d))
+            if d and not any(d in x["desc"] or x["desc"] in d for x in persons):
+                seen_desc.add(d)
+                persons.append({"id": len(persons) + 1, "desc": d})
+                if len(persons) >= 12:
+                    break
+        # Also handle truncated plain string array: "persons": ["person on left...", "person on right...
+        if not persons:
+            m_arr = re.search(r'["\']persons["\']\s*:\s*\[(.*)', cleaned, flags=re.S)
+            if m_arr:
+                for raw_s in re.findall(r'"((?:\\.|[^"\\\n]){6,240})"', m_arr.group(1)):
+                    d = _clean_desc(_unescape_loose_str(raw_s))
+                    if d and d not in seen_desc and d.lower() not in ("id", "desc", "description"):
+                        seen_desc.add(d)
+                        persons.append({"id": len(persons) + 1, "desc": d})
+                        if len(persons) >= 12:
+                            break
+
+    if has_role:
+        m_rd = re.search(
+            r'["\']role_desc["\']\s*:\s*(?:"((?:\\.|[^"\\])*)"|\'((?:\\.|[^\'\\])*)\')',
+            cleaned,
+        )
+        if m_rd:
+            rd = _clean_desc(_unescape_loose_str(m_rd.group(1) if m_rd.group(1) is not None else (m_rd.group(2) or "")))
+            if rd:
+                m_ct = re.search(r'["\']char_type["\']\s*:\s*["\'](\w+)["\']', cleaned)
+                ct = (m_ct.group(1).strip().lower() if m_ct else "realistic")
+                return {
+                    "role_desc": rd,
+                    "char_type": ct if ct in ("realistic", "cartoon_3d", "anime") else "realistic",
+                    "is_turnaround": bool(re.search(r'["\']is_turnaround["\']\s*:\s*true', cleaned, re.I)),
+                    "crop_warning": "",
+                }
+        return None
+    if not td_val and persons:
+        td_val = persons[0]["desc"]
+    if not persons and td_val:
+        persons = [{"id": 1, "desc": td_val}]
+    if persons or td_val:
+        m_sn = re.search(r'["\']shot_note["\']\s*:\s*"([^"]{1,120})"', cleaned)
+        return {
+            "persons": persons[:12],
+            "target_desc": td_val or persons[0]["desc"],
+            "shot_note": (m_sn.group(1).strip() if m_sn else ""),
+        }
+    return None
+
+
+def _extract_people_from_prose(text: str) -> list[dict[str, str]]:
+    """Extracts '1. woman in red coat...' or '- man in blue jacket...' lines when JSON is unusable."""
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    cleaned = _strip_think_blocks(text or "")
+    for line in cleaned.splitlines():
+        s = line.strip()
+        m = re.match(
+            r"^(?:(?:\d+[.)、]|[-*•])\s*(?:(?:person|人物)\s*\d*\s*[:：-]?\s*)?|(?:person|人物)\s*\d+\s*[:：-]\s*)(.+)$",
+            s,
+            re.I,
+        )
+        if not m:
+            continue
+        cand = m.group(1).strip().strip('"\'').strip()
+        # Must look like a real visual description (English or Chinese), not JSON fragments or meta commentary.
+        if not re.search(r"[a-zA-Z]{3,}|[\u4e00-\u9fff]{3,}", cand):
+            continue
+        if any(bad in cand.lower() for bad in ("json", "```", "persons", "target_desc", "format", "sorry", "unable to")):
+            continue
+        cand = re.sub(r"^(the|a|an)\s+", "", cand, flags=re.I).strip().rstrip(".,;。；")
+        cand = cand[:220]
+        key = cand.lower()
+        if len(cand) >= 6 and key not in seen:
+            seen.add(key)
+            out.append({"id": len(out) + 1, "desc": cand})
+            if len(out) >= 10:
+                break
+    return out
+
+
 def run_analyze_media(req: AnalyzeMediaReq) -> dict[str, Any]:
     cfg = app_attr("load_config", load_config)()
     if not app_attr("_llm_configured", _llm_configured)(cfg):
@@ -1839,9 +2797,17 @@ def run_analyze_media(req: AnalyzeMediaReq) -> dict[str, Any]:
         sys_prompt = (
             "You help fill in a character-swap form for a video generation model. The image is the reference of the NEW "
             "character that will replace a person in a video. " + strict +
+            "Describe visual traits ordered from the MOST visually salient (largest visual weight, noticed first at a glance) "
+            "to finer details that need closer inspection: overall silhouette / gender / build and dominant outfit colors first, "
+            "then hair length, color and style, then key clothing layers and color blocks, then facial features, headwear, "
+            "accessories, patterns, textures and footwear.\n"
             "Keys:\n"
-            '- "role_desc": concise English description (20-40 words) of the visible traits that distinguish this character: '
-            "gender and age impression, hair or headwear, every clothing layer with its color, notable accessories, body type. "
+            '- "role_desc": concise English phrase (25-45 words, no leading article) ordered from largest visual cues to finer details: '
+            "gender and build, dominant outfit colors and main garment shapes, hair color/length/style, then notable facial features, "
+            "headwear, accessories, patterns and shoes. "
+            "If the image is a multi-view turnaround sheet, treat every view as the SAME person and describe shared traits "
+            "visible across front, side and back views (including hair length/style from behind and clothing details on the back); "
+            "never list the views as separate characters. "
             "For cartoons, mascots or anime also give proportions and rendering style. "
             "Only describe what is visible; do not describe the background; do not write tags like <Picture 1>.\n"
             '- "char_type": "realistic", "cartoon_3d" or "anime".\n'
@@ -1854,19 +2820,66 @@ def run_analyze_media(req: AnalyzeMediaReq) -> dict[str, Any]:
         ]
     else:
         path = ensure_fn(req.guide_video)
-        image_uri = vid_uri_fn(path)
+        vid_uris = vid_uri_fn(path, include_edges=True)
+        if isinstance(vid_uris, str):
+            vid_uris = [vid_uris]
+        vid_uris = [str(x) for x in vid_uris if x]
+        if len(vid_uris) >= 3:
+            video_view_note = (
+                "You receive three images from the SOURCE video: the first frame, a chronological contact sheet "
+                "of sampled frames, and the last frame. The video may contain hard cuts, camera-angle changes and "
+                "several people who are not all visible in the same frame. "
+            )
+            user_content = [
+                {"type": "text", "text": "Who in these source-video images should be replaced?"},
+                {"type": "text", "text": "First frame of <Video 1> (0.0s):"},
+                {"type": "image_url", "image_url": {"url": vid_uris[0]}},
+                {"type": "text", "text": "<Video 1> sampled frame grid (chronological L->R top->bottom):"},
+                {"type": "image_url", "image_url": {"url": vid_uris[1]}},
+                {"type": "text", "text": "Last frame of <Video 1> (near the end):"},
+                {"type": "image_url", "image_url": {"url": vid_uris[2]}},
+            ]
+        else:
+            video_view_note = (
+                "The image is a chronological contact sheet sampled from the SOURCE video, which may contain "
+                "hard cuts, camera-angle changes and several people who are not all visible in the same frame. "
+            )
+            user_content = [
+                {"type": "text", "text": "Who in these source-video frames should be replaced?"},
+                {"type": "image_url", "image_url": {"url": vid_uris[0]}},
+            ]
         sys_prompt = (
-            "You help fill in a character-swap form. The image shows frames from the SOURCE video where ONE person will be replaced. "
+            "You help fill in a character-swap form. " + video_view_note
             + strict +
+            "Analyze every frame before answering. Count and describe EVERY distinct person who appears anywhere in the video, "
+            "including people shown only in side view, back view, partial occlusion or a short cutaway. "
+            "Merge the same person across cuts and angles by matching clothing, hair, body build, face and accessories; "
+            "do not split one performer into several ids and do not merge different performers. "
+            "IMPORTANT: The downstream video model uses an older vision-language encoder (Qwen3-VL) that locates people primarily by "
+            "LARGE COLOR BLOCKS, GARMENT TYPE, AND SCREEN POSITION — NOT subtle age or gender labels alone. "
+            "Describe each person with visual traits ordered from MOST visually salient (largest visual weight / area in frame) "
+            "to details needing closer inspection — NOT limited to a fixed checklist: "
+            "(1) dominant clothing colors and main garment/uniform shape (what covers the largest pixel area, e.g. 'olive-green military uniform', 'white lab coat', 'bright red coat', 'grey striped suit'), "
+            "(2) observed screen position or framing role (e.g. 'on the left', 'on the right', 'in the foreground', 'in the center', 'in the background') and visible side when it changes (front-facing, side-facing, back-facing), combined as position+facing pairs when they change, "
+            "(3) prominent headwear, hair color/length/style, glasses or large accessories/props, "
+            "(4) basic person noun (person/man/woman) and body build/silhouette as secondary anchor (never lead with vague age/build words like 'stocky middle-aged'), "
+            "(5) finer details such as sleeve/trouser length, neckline, color blocks, patterns, facial hair, and shoes.\n"
+            + _TARGET_POSITION_FACING_OR_RULE + "\n"
             "Keys:\n"
-            '- "target_desc": an English phrase, without a leading article, singling out the person to replace (clothing, colors, position). '
-            'If only one person appears, return "".\n'
-            '- "shot_note": one short Chinese sentence (40 chars max) naming who you picked, or "单人镜头，替换对象留空即可".'
+            '- "persons": an array of {"id": 1-based integer, "desc": "natural English phrase of 8-16 words, no leading article, '
+            'putting dominant outfit color/garment first, then observed screen position + visible side as paired alternatives when they change, e.g. '
+            '\'person in an olive-green military uniform and dark cap at center front-facing or left side-facing\', '
+            '\'person in a white lab coat with glasses at right side-facing or back-facing\'"}. '
+            "Always make the description specific enough to exclude every other person in the video. "
+            "Keep each person's position+facing pair distinct from the other people; when two people share a position or side, separate them with outfit, hair and build cues. "
+            "List every distinct person in order of visual prominence (most screen presence first); "
+            "return [] only when no person is visible. Return AT MOST 10 most prominent persons, and NEVER write more than 20 words per person desc. "
+            "Keep the JSON compact and complete — close every quote, bracket and brace.\n"
+            '- "target_desc": an English phrase of 8-16 words without a leading article for the main replacement target, '
+            "using the same salience-ordered traits, including paired position+facing 'or' alternatives when they change. Pick the most visually prominent or central person (including when only one person appears — "
+            'never return "" just because only one person is visible; return "" only if no person is visible at all).\n'
+            '- "shot_note": one short Chinese sentence (40 chars max) naming who you picked.'
         )
-        user_content = [
-            {"type": "text", "text": "Who in these source-video frames should be replaced?"},
-            {"type": "image_url", "image_url": {"url": image_uri}},
-        ]
 
     raw_text, used_model = app_attr("_invoke_llm_chat", _invoke_llm_chat)(
         cfg,
@@ -1876,15 +2889,74 @@ def run_analyze_media(req: AnalyzeMediaReq) -> dict[str, Any]:
         ],
         model_name=model_name,
         temperature=0.2,
-        max_tokens=1200,
+        max_tokens=2400,
         timeout=60,
         use_vision_error=True,
         timeout_detail="看图识别超时（60秒），请重试。",
     )
-    try:
-        parsed = _parse_llm_json(raw_text)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail="模型返回内容不是有效 JSON，请重试或更换视觉模型。") from exc
+    parsed = _salvage_analyze_json(raw_text, has_role)
+    if parsed is None:
+        logger.warning("analyze_media JSON parse failed: %s", (raw_text or "")[:1200])
+        if has_role:
+            repair_keys = (
+                "The object must have these keys: role_desc (string), char_type (realistic|cartoon_3d|anime), "
+                "is_turnaround (boolean), crop_warning (string). "
+            )
+        else:
+            repair_keys = (
+                "The object must have these keys: persons (array of {id: integer, desc: string}), "
+                "target_desc (string), shot_note (string). "
+                'If the previous response was a JSON array of persons, wrap it as {"persons": [...]}. '
+            )
+        repair_sys = (
+            "You are a JSON repair tool. Convert the assistant's previous response into a single valid JSON object. "
+            "Return ONLY the JSON object, with no markdown fences and no commentary. "
+            + repair_keys
+            + "If the input was cut off mid-sentence, close all open strings, arrays and objects cleanly. "
+            + "Keep the original meaning and language; do not invent new people."
+        )
+        repair_raw = ""
+        repair_exc_obj: Exception | None = None
+        try:
+            repair_raw, _ = app_attr("_invoke_llm_chat", _invoke_llm_chat)(
+                cfg,
+                messages=[
+                    {"role": "system", "content": repair_sys},
+                    {"role": "user", "content": (raw_text or "")[:12000]},
+                ],
+                model_name=model_name,
+                temperature=0.0,
+                max_tokens=2400,
+                timeout=60,
+                use_vision_error=False,
+                timeout_detail="JSON 修复超时（60秒），请重试。",
+            )
+            parsed = _salvage_analyze_json(repair_raw, has_role)
+        except Exception as repair_exc:
+            logger.warning("analyze_media JSON repair failed: %s", (repair_raw or "")[:1200])
+            repair_exc_obj = repair_exc
+        if parsed is None and not has_role:
+            # Pure-prose fallback: LLM may have output a numbered or bulleted list of people.
+            prose_people = _extract_people_from_prose(raw_text) or _extract_people_from_prose(repair_raw)
+            if prose_people:
+                parsed = {"persons": prose_people, "target_desc": prose_people[0]["desc"], "shot_note": f"识别到 {len(prose_people)} 位人物"}
+        if parsed is None and has_role:
+            # Pure-prose fallback for role image analysis if model returned plain descriptive text.
+            prose_role = _strip_think_blocks(raw_text or "").strip().strip('"\'').strip()
+            if 12 <= len(prose_role) <= 600 and "{" not in prose_role and not any(
+                bad in prose_role.lower() for bad in ("sorry", "cannot", "unable to", "json", "error")
+            ):
+                parsed = {
+                    "role_desc": re.sub(r"\s+", " ", prose_role)[:320],
+                    "char_type": "anime" if "anime" in prose_role.lower() else ("cartoon_3d" if "3d" in prose_role.lower() else "realistic"),
+                    "is_turnaround": False,
+                    "crop_warning": "",
+                }
+        if parsed is None:
+            raise HTTPException(
+                status_code=502,
+                detail="模型返回内容不是有效 JSON（本地修复与二次请求均未提取到有效结果），请重试或更换视觉模型。",
+            ) from repair_exc_obj
 
     if has_role:
         char_type = str(parsed.get("char_type") or "").strip().lower()
@@ -1897,11 +2969,26 @@ def run_analyze_media(req: AnalyzeMediaReq) -> dict[str, Any]:
             "crop_warning": str(parsed.get("crop_warning") or "").strip(),
         }
     target_desc = str(parsed.get("target_desc") or "").strip()
+    persons: list[dict[str, Any]] = []
+    raw_persons = parsed.get("persons")
+    if isinstance(raw_persons, list):
+        for item in raw_persons[:12]:
+            if isinstance(item, dict):
+                desc = str(item.get("desc") or item.get("description") or "").strip()
+            else:
+                desc = str(item or "").strip()
+            desc = re.sub(r"^(the|a|an)\s+", "", desc, flags=re.I).strip()
+            if desc:
+                persons.append({"id": len(persons) + 1, "desc": desc})
+    if not persons and target_desc:
+        persons = [{"id": 1, "desc": re.sub(r"^(the|a|an)\s+", "", target_desc, flags=re.I).strip()}]
     return {
         "ok": True,
         "model": used_model,
         "target_desc": re.sub(r"^(the|a|an)\s+", "", target_desc, flags=re.I) if target_desc else "",
         "shot_note": str(parsed.get("shot_note") or "").strip(),
+        "persons": persons,
+        "person_count": len(persons),
     }
 
 
@@ -2098,11 +3185,73 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
     req_beats = app_attr("_detect_requested_window_beats", _detect_requested_window_beats)(text, sec_val, req.window_beats)
 
     roles_list = list(getattr(req, "extra_ref_roles", None) or [])
+    # Only character-swap mode can use Viggle six-section swap polishing. Guard against
+    # callers passing leftover swap_engine="viggle_swap" with mode="viggle_edit"/"image"/etc.
+    is_viggle_swap_polish = (
+        (req.mode or "").strip().lower() == "swap"
+        and (getattr(req, "swap_engine", "") or "").strip().lower() == "viggle_swap"
+    )
     eff_extra_count = max(0, int(req.extra_ref_count or 0))
     if eff_extra_count == 0 and any(str(r or "").strip() for r in roles_list):
         eff_extra_count = max(idx + 1 for idx, r in enumerate(roles_list) if str(r or "").strip())
     bg_pics_polish = _extract_bg_pic_indices(roles_list[:eff_extra_count] if eff_extra_count > 0 else roles_list)
-    if eff_extra_count > 0:
+    char_pics_pol: list[int] = []
+    polish_char_pics_all: list[int] = [1]
+    multi_char_rule = ""
+    concise_multi_rule = ""
+    viggle_polish_rule = ""
+    if is_viggle_swap_polish:
+        for idx in range(eff_extra_count):
+            r_val = str(roles_list[idx] if idx < len(roles_list) else "").strip().lower()
+            if r_val in ("", "character"):
+                polish_char_pics_all.append(idx + 2)
+        # polish_targets / polish_descs prepend role-1 at index 0; each extra image slot
+        # (character or auxiliary) occupies one following index (pic_i == extra_idx + 2).
+        polish_targets = [str(getattr(req, "target_desc", "") or "").strip()] + [
+            str(x or "").strip() for x in (getattr(req, "extra_ref_targets", None) or [])
+        ]
+        # Only role 1's own appearance goes into slot 0 — NEVER the whole raw_text draft
+        # (which may describe multiple characters or scene direction).
+        role1_desc = str(getattr(req, "role_desc", "") or "").strip()
+        polish_descs = [role1_desc] + [
+            str(x or "").strip() for x in (getattr(req, "extra_ref_descs", None) or [])
+        ]
+        map_lines = []
+        for subj_i, pic_i in enumerate(polish_char_pics_all, 1):
+            # For role 1 (pic_i == 1), index is 0; for extra picture pic_i, index is (pic_i - 2) + 1 = pic_i - 1.
+            p_idx = 0 if pic_i == 1 else pic_i - 1
+            t_txt = polish_targets[p_idx] if 0 <= p_idx < len(polish_targets) else ""
+            d_txt = polish_descs[p_idx] if 0 <= p_idx < len(polish_descs) else ""
+            t_phrase = format_swap_target_phrase(t_txt) if t_txt else ("the main performer" if pic_i == 1 else f"the matching performer for <Picture {pic_i}> in <Video 1>")
+            entry = f"<Subject {subj_i}> comes from <Picture {pic_i}> and plays {t_phrase} from <Video 1>"
+            if d_txt:
+                entry += f" ({d_txt})"
+            map_lines.append(entry)
+        viggle_polish_rule = (
+            "CRITICAL VIGGLE REMAKE SIX-SECTION FORMAT (required even if a concise draft was given): "
+            "Output ONLY the six sections in this exact order: subject_definitions:, summary:, retention_analysis:, "
+            "detailed_description:, overall_soundscape:, non_diegetic_music: (write N/A under non_diegetic_music). "
+            "Describe the TARGET video result; NEVER write imperative 'Replace ...' sentences. "
+            "Exact role mapping — do not drop or swap any of these: " + "; ".join(map_lines) + ". "
+            "In subject_definitions, define each <Subject N> from its exact <Picture pic> (no extra <Subject> for source performers; "
+            "a multi-view sheet is ONE character). "
+            "In retention_analysis: write '<Video 1> (source video editing): "
+            + ("fully_preserved - ...' keeping camera, motion, timing, performance and background; " if (req.keep_bg and not bg_pics_polish) else "partially_preserved - ...' keeping camera, motion, timing and performance (only the background changes); ")
+            +
+            "write '<Picture pic> (appears in [Shot 1]): reference - ...' and '<Subject N> (throughout [Shot 1]): fully_preserved - ...' "
+            "with each character's concrete outfit and hair details. NEVER use attribute_transfer on source performers. "
+            "In detailed_description: open with one short visual style sentence, then [Shot 1], describe every <Subject N> performing the actions of the person it plays in <Video 1> "
+            "in the correct position, and end with 'In every frame, from the first to the last, ...' locking each <Subject N> to its exact <Picture pic> "
+            + (
+                f"and ending with 'Only these {len(polish_char_pics_all)} people change, and everything else stays as in <Video 1>'. "
+                if (req.keep_bg and not bg_pics_polish)
+                else f"and ending with 'Only these {len(polish_char_pics_all)} people change"
+                     + (" and the background setting" if bg_pics_polish else "")
+                     + ", while everyone else and camera movement stay as in <Video 1>'. "
+            )
+            + "Preserve any paired position+facing 'or' alternatives in target descriptions that reflect changing screen position or visible side; do not collapse them to one position or side. "
+        ) + ("Keep the background as in <Video 1>. " if req.keep_bg and not bg_pics_polish else "Background follows its reference or natural setting; camera and motion follow <Video 1>. ")
+    if eff_extra_count > 0 and not is_viggle_swap_polish:
         role_clauses = [
             (
                 f"<Picture {idx + 2}> (ENVIRONMENT / BACKGROUND REFERENCE ONLY — NOT A CHARACTER; use only to replace background setting, lighting and palette, NEVER as a character or <Subject 2>)"
@@ -2119,7 +3268,14 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
                 f"replace the background in <Video 1> with {bg_tags_pol} and describe ONLY its environment, architecture, props, lighting and palette. "
             )
     else:
-        swap_extra_hint = ""
+        if not is_viggle_swap_polish:
+            swap_extra_hint = ""
+    if is_viggle_swap_polish:
+        bg_pics_for_v = _extract_bg_pic_indices(roles_list[:eff_extra_count] if eff_extra_count > 0 else roles_list)
+        if bg_pics_for_v:
+            bg_ls = ", ".join(f"<Picture {k}>" for k in bg_pics_for_v)
+            viggle_polish_rule += f" Note: {bg_ls} are background environment references; use them to set the new background and mark <Video 1> partially_preserved for the background. "
+        swap_extra_hint = viggle_polish_rule
     swap_scene_hint = (
         f' Incorporate the user\'s pre-write scene/action/camera guidance: "{scene_note[:800]}".'
         if scene_note
@@ -2131,7 +3287,7 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
         else text
     )
 
-    route = app_attr("resolve_h3_skill_route", resolve_h3_skill_route)(
+    route = None if is_viggle_swap_polish else app_attr("resolve_h3_skill_route", resolve_h3_skill_route)(
         mode=req.mode,
         prompt_style=req.prompt_style,
         image_count=req.image_count,
@@ -2165,8 +3321,9 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
             )
             task_instruction = (
                 "Rewrite the user's character-swap draft into a complete MiniMax-H3 Ref2VA 6-section video-editing prompt. "
-                f"{type_hint}{turnaround_hint}{swap_extra_hint}"
+                f"{type_hint}{turnaround_hint}{swap_extra_hint}{multi_char_rule}"
                 f"Replace {target_subject} in <Video 1> with <Subject 1> from <Picture 1>. {bg_clause}{swap_scene_hint}"
+                " Preserve any paired position+facing 'or' alternatives in the target description that reflect changing screen position or visible side."
             )
         elif route.h3_input_mode == "Ref2VA":
             img_n = max(0, int(req.image_count or 0))
@@ -2229,10 +3386,7 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
     # Non-H3-video modes: concise swap, viggle_edit, and H3-Image (never load H3 video skill)
     if req.mode == "swap":
         target_raw = req.target_desc.strip()
-        if target_raw:
-            target_subject = f"the blurred {target_raw}" if req.blur_mode != "none" else f"the {target_raw}"
-        else:
-            target_subject = "the blurred person" if req.blur_mode != "none" else "the main person"
+        target_subject = format_swap_target_phrase(target_raw, blurred=(req.blur_mode != "none")) if target_raw else ("the blurred person" if req.blur_mode != "none" else "the main performer")
         turnaround_hint = (
             "<Picture 1> is a multi-view character sheet of ONE character; render only ONE character. "
             if req.is_turnaround
@@ -2243,15 +3397,22 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
             "anime": "The character is a stylized anime character: keep anime facial proportions, hair, outfit and shading. ",
         }.get(req.char_type, "The character is a realistic human: keep concrete face, hair and clothing fabric traits. ")
         bg_clause = (
-            "Preserve the scene background, camera motion, and lighting from <Video 1>."
+            "Keep the background, camera motion, and lighting from <Video 1>."
             if req.keep_bg
-            else "Preserve the motion rhythm and camera movement from <Video 1>."
+            else "Keep the motion rhythm and camera movement from <Video 1>."
         )
-        sys_prompt = (
-            "You are the official prompt engineer for sfumato-ai/tela character swap. "
-            f"{type_hint}{turnaround_hint}{swap_extra_hint}"
-            f"Start with 'Replace {target_subject} in <Video 1> with the character from <Picture 1>', repeating the same actions. {bg_clause}{swap_scene_hint} Output ONLY the prompt."
-        )
+        if is_viggle_swap_polish:
+            sys_prompt = (
+                "You are the official prompt engineer for Viggle Remake (sfumato-ai/tela, Viggle/Viggle-Remake). "
+                f"{type_hint}{turnaround_hint}{viggle_polish_rule}{swap_scene_hint} Output ONLY the six-section prompt with no markdown fences."
+            )
+        else:
+            sys_prompt = (
+                "You are the official prompt engineer for sfumato-ai/tela character swap. "
+                f"{type_hint}{turnaround_hint}{swap_extra_hint}{concise_multi_rule}"
+                f"Start with 'Replace {target_subject} in <Video 1> with the character from <Picture 1>', repeating the same actions. "
+                + f"{bg_clause}{swap_scene_hint} Preserve any paired position+facing 'or' alternatives in the target description that reflect changing screen position or visible side. Output ONLY the prompt."
+            )
     elif req.mode == "viggle_edit":
         sys_prompt = (
             "You are a video editing prompt engineer for Viggle Remake (sfumato-ai/tela). "
@@ -2294,6 +3455,38 @@ def run_polish_prompt(req: PolishPromptReq) -> dict[str, Any]:
             status_code=502,
             detail=f"AI 未按 H3 提示词格式返回（已保留原提示词，未覆盖）：{snippet}",
         )
+    if is_viggle_swap_polish:
+        # Normalize markdown-bold section headers (`**subject_definitions:**`) into plain lines first,
+        # then require each section header to occupy its own line at line start (never count prose mentions).
+        head_names = (
+            "subject_definitions",
+            "summary",
+            "retention_analysis",
+            "detailed_description",
+            "overall_soundscape",
+            "non_diegetic_music",
+        )
+        out = re.sub(
+            r"(?im)^[ \t]*(?:[-*][ \t]+)?\*\*[ \t]*(" + "|".join(head_names) + r")[ \t]*:[ \t]*\*\*[ \t]*$",
+            lambda m: m.group(1).lower() + ":",
+            out,
+        )
+        positions: list[int] = []
+        for hname in head_names:
+            h = hname + ":"
+            m = re.search(r"(?im)^[ \t]*" + re.escape(h) + r"[ \t]*$", out)
+            if not m:
+                snippet = re.sub(r"\s+", " ", out)[:140]
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Viggle 换人扩写缺少六段式段落（{h}），已保留原提示词未覆盖：{snippet}",
+                )
+            positions.append(m.start())
+        if positions != sorted(positions):
+            raise HTTPException(
+                status_code=502,
+                detail="Viggle 换人扩写段落顺序不符合官方六段式，已保留原提示词未覆盖。",
+            )
     return {
         "prompt": out,
         "engine": "local_agent" if is_local_agent else "llm",
